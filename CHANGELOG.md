@@ -3,6 +3,79 @@
 Newest first. Versions follow the plugin package (`plugin/package.json`); the
 panel extension has its own tags (`reeve-<version>`).
 
+## 0.4.2 — 2026-11-26
+
+**Declarations learn conditional control flow, escalations learn to be
+refused, and dry runs cost nothing.** The v5 round (plan
+`next-round-plan-v5.md`) ships the R2/E/D batches on top of the 0.4.1
+engine:
+
+- **Trigger rules and cascade-aware joins (R2.1)**: steps take an optional
+  `trigger_rule` — `all-succeeded` (default, byte-for-byte the old
+  behavior), `any-succeeded`, or `all-done`; a non-enum value or either
+  non-default rule with empty deps is a compile error. The unconditional
+  `supersedeDescendants` sweep is replaced by a single "terminal reached →
+  dependents re-evaluated" queue: failure cascade only supersedes
+  `all-succeeded` dependents (the other two stay declared waiting for their
+  join), skip cascade recursively marks `all-succeeded` dependents
+  `skipped`, every cascade/skip producer carries a `!claimed` guard so a
+  step in the dispatch window can never be written `skipped`, and hole-drop
+  stays outside the re-evaluation queue by declaration. Verified against
+  the diamond join (`fetch → {a-fail, b-done} → join`) in all three rules,
+  including the a-fails-before-b-done order variant, plus a 19-row truth
+  table shared by all three write sites.
+- **run_if conditional execution (R2.2)**: a step-level `run_if` expression
+  reads step states only (no data-dependent branching), compile-time forced
+  to 256 bytes / 64 AST nodes / depth 8 so nothing expensive hides in a
+  condition; the evaluated table appears in dry-run output.
+- **SKIPPED as a terminal state (R2.3)**: the journal grows the eighth
+  state — skipped steps list in the salvage/pending shapes, never count as
+  failures, never block run close, and panel/visualize/i18n mirrors carry
+  the bucket everywhere (all 24 consumer sites from the plan checklist).
+- **Compensation cleanup steps (R2.4)**: `all-done` joins make the
+  cleanup-after-partial-failure pattern declarative — the cleanup step runs
+  regardless of upstream success.
+- **Trivial-declaration economy gate (R2.5)**: a one-step run is a smell;
+  the engine warns (advisory, non-blocking) that single-step work belongs
+  in direct dispatch unless it needs hole/escalation/deterministic gating.
+- **Escalation hardening (E1)**: structured answers are schema-validated
+  (`invalid` replies are capped at 3, counted from the event stream with
+  same-(question, answer) dedup, exhaustion is terminal — E1.1); REJECT is
+  a first-class structured channel with case-insensitive text reserved-word
+  fallback for compatibility, so "wanted to refuse" can no longer be
+  silently swallowed into "continue" (E1.2).
+- **Dry-run preview (D1.1)**:
+  `node plugin/src/engine/declaration.js --dry-run <decl> [--journal <p>]
+  [--full]` prints the plan skeleton — steps, joins, run_if evaluation
+  table, economy-gate verdict line — with stdout discipline: injection
+  payloads only with `--full`; `--journal` validates the resume point and
+  degrades a torn journal instead of lying about it.
+- **engine.runs wiring (W1.1)**: a runs registry (`runs-registry.js`)
+  rehydrates terminal journals at startup (six-code salvage fold), and the
+  snapshot gains an `engine` section so the panel's run cards finally show
+  real data. Mid-flight runs never display as running across restarts —
+  they land as `interrupted`, and deep-dive goes through the salvage
+  report.
+- **Wall-clock criteria normalization (W1.3)**: acceptance verdicts now key
+  on per-step `detectOverheadMs = terminalAt − last-artifact-mtime`
+  (bounded 0…30s, negative = P1.1 regression signal → FAIL); total wall
+  clock is a recorded metric, no longer an exit-code input.
+- **Coverage runner split out**: `npm run test:coverage` now goes through
+  `scripts/run-plugin-coverage.mjs` (two explicit steps: `NODE_V8_COVERAGE`
+  over `npm test`, then `c8 report`). Same artifact shape as before; the
+  wrapped single step produced Windows EPERM snapshot races that silently
+  truncated engine coverage — the summary could claim scheduler.js MISSING
+  and a fake 61% global.
+
+Panel write-back ships in the same commit: seven run buckets (declared/
+running/done/failed/blocked/superseded/skipped) with the skipped legend,
+real run-card data from the registry, bilingual i18n, and the full audit
+screenshot pass re-shot (new 52-runs-seven-skipped shots).
+
+The real-machine windows (1a/1b R2 semantic chain + panel, 2 dataplane
+rerun) and the verdict gate are still pending — tag/publish deferred per
+plan §3.7, same as 0.4.1.
+
 ## 0.4.1 — 2026-11-26
 
 **The pilot pain fixes land, and steps can hand data to each other.** The
