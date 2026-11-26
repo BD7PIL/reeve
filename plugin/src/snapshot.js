@@ -15,6 +15,13 @@
 import { mkdir, rename, writeFile, unlink } from 'node:fs/promises'
 import { dirname } from 'node:path'
 
+/**
+ * Windows rename 的瞬时占用重试窗（毫秒）：实测目标文件被任何句柄短暂持有（AV 实时扫描 /
+ * 索引器 / 并发读的测试自己）时 `rename` 报 EPERM，句柄一关即成功——等一拍重试一次，
+ * 而不是把一次可挽回的写降级成「本轮没写」。150ms >> 测试关句柄的 25ms，余量 6×。
+ */
+const RENAME_RETRY_MS = 150
+
 export class SnapshotWriter {
   #path
   #logger
@@ -66,10 +73,21 @@ export class SnapshotWriter {
     const tmp = `${this.#path}.tmp`
     try {
       await mkdir(dirname(this.#path), { recursive: true })
-      await writeFile(tmp, JSON.stringify(doc, null, 2), 'utf8')
-      await rename(tmp, this.#path)
+      await this.#writeAndRename(tmp, doc)
       return true
     } catch (err) {
+      // Windows 实测（2026-11-26 批次 D 门禁）：目标被句柄短暂持有（AV/索引器）→ rename EPERM，
+      // 句柄一关即成。重试一次再放弃——视图写失败只记日志的老规矩不变，这里只是别把可挽回的
+      // 写当场丢掉（wiring.mjs 的 ≤5s 窗口曾被这一下打红过整条测试链）。
+      if (err?.code === 'EPERM') {
+        await new Promise((resolve) => setTimeout(resolve, RENAME_RETRY_MS))
+        try {
+          await this.#writeAndRename(tmp, doc)
+          return true
+        } catch {
+          /* 重试也败 → 走统一放弃路径 */
+        }
+      }
       this.#logger?.debug?.(`[reeve] 快照写入失败（忽略）：${String(err)}`)
       try {
         await unlink(tmp)
@@ -78,6 +96,12 @@ export class SnapshotWriter {
       }
       return false
     }
+  }
+
+  /** 写 tmp + 原子替换（flush 的单次尝试；EPERM 重试复用同一份 doc 重写，不复用可能被持的旧 tmp）。 */
+  async #writeAndRename(tmp, doc) {
+    await writeFile(tmp, JSON.stringify(doc, null, 2), 'utf8')
+    await rename(tmp, this.#path)
   }
 }
 
@@ -140,13 +164,17 @@ export function buildSnapshot(
  * src/engine/visualize.js——那是 markdown 报告用的 mermaid 渲染器，这份是面板要的最小形状）。
  *
  * @param {Array<{runId, kind?, status?, startedAt?, updatedAt?, steps?, phases?, summary?, commands?, forks?}>} runs 引擎运行台账
- *   （producer 侧接线；v1 还没有常驻 registry——接线点留给引擎 run 入口，形状现在定死：
+ *   （W1.1 起 producer = engine/runs-registry.js 的常驻注册表：scheduler.run 启动/步迁移/run
+ *   终局三点记账 + 启动时终态 journal 重灌；形状在此定死：
  *   runId: string · kind: 'declaration'|'script' · status: 'running'|'completed'|'failed'|'blocked'
- *   · startedAt: number（可选，run 起点——面板算耗时；缺了不画，绝不拿 updatedAt 冒充）
- *   · updatedAt: number · steps: [{stepId, state(journal 七态), attempts, deps?, description?}]
- *   （deps = 声明路径的依赖名表，D 线 DAG 视图用；声明路径才有）· phases: string[]
- *   （脚本路径的 phase 名序表；声明路径没有）· summary: string（workflow-script 审批卡的脚本摘要，可选）
- *   · commands: string[]（静态扫描命令集 scanRunCommands 产物，可选）· forks: string[]（分叉说明，可选）。
+ *   （+ W1.1 重灌的 'interrupted'——上一进程死在半途的 run 的如实读法，面板缺 tone 即中性）
+ *   · startedAt: number（可选，run 起点——面板算耗时；缺了不画，绝不拿 updatedAt 冒充；
+ *   重灌条目 journal 不存起点 → null）
+ *   · updatedAt: number · steps: [{stepId, state(journal 八态，R2.3 +skipped), attempts, deps?, description?}]
+ *   （deps = 声明路径的依赖名表，D 线 DAG 视图用；声明路径才有；重灌条目 journal 不存声明 → 空）
+ *   · phases: string[]（脚本路径的 phase 名序表；声明路径没有）· summary: string（workflow-script
+ *   审批卡的脚本摘要，可选）· commands: string[]（静态扫描命令集 scanRunCommands 产物，可选）
+ *   · forks: string[]（分叉说明，可选）。
  *   纯投影：逐字段挑拣 + 只读容错（垃圾条目按原样丢非对象字段，面板渲染侧再兜一层）。
  * @returns {{runs: *}|null} 没有运行返回 null（快照里没有这一节，不假装有——gate/stats 同款）。
  */

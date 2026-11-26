@@ -27,7 +27,9 @@
 //                 3 interrupted / 4 journal-torn / 5 unknown）：六类夹具逐一断言 + 事件级
 //                 blocked-escalation 判据（escalated 无 escalation-answered 配对——配对销账
 //                 不误报、重复挂起再入账、跨步不误销）+ 混合现场（1 failed + 1 挂起 → 2 非 1）
-//                 + --status CLI 真 spawn 断言退出码（六类 + 撕裂/形状坏/不存在 → 4 + 用法错 64）。
+//                 + E1.1 invalid 现场六码（invalid 不开不销账 → 2 非 3；escalation-invalid-
+//                 exhausted 封条销账 → 耗尽死 run 读 1）+ --status CLI 真 spawn 断言退出码
+//                 （六类 + 撕裂/形状坏/不存在 → 4 + 用法错 64 + E1.1 两现场）。
 //
 // 运行：node plugin/test/engine-salvage-report.test.mjs（assert 失败即抛、非零退出；成功自然退出）
 import assert from 'node:assert/strict'
@@ -481,6 +483,24 @@ console.log('8. Q4 机器读数契约（六码映射 + --status CLI）')
   )
   ok('事件级判据：配对销账不误报 + 再挂起再入账 + 重复答复不跨对 + 跨步不误销')
 
+  // E1.1 invalid 现场与耗尽终局（蓝图 §2 E1.1 验收行）：escalation-invalid 不开也不销挂起账——
+  // 有 invalid 无 answered → escalated 仍未配对 → 2 非 3（活体挂起现场）；escalation-invalid-
+  // exhausted 是终局销账事件 → 耗尽死透的 failed run 读 1 非 2（否则 W1.1 重灌把死 run 永久
+  // 误折成 blocked-escalation）。
+  const invalidEv = (stepId, at) => ({ type: 'escalation-invalid', at, payload: { stepId, path: '答复', category: 'not-json' } })
+  const exhaustedEv = (stepId, at) => ({ type: 'escalation-invalid-exhausted', at, payload: { stepId } })
+  assert.equal(
+    runStatusCode(rec({ b: stepEntry('blocked') }, [esc('b'), invalidEv('b', 3), invalidEv('b', 4)])),
+    RUN_STATUS_CODES['blocked-escalation'],
+    'invalid 现场（escalated + invalid×2 无 answered）→ 2 非 3（invalid 不销挂起账）',
+  )
+  assert.equal(
+    runStatusCode(rec({ b: stepEntry('failed') }, [esc('b'), invalidEv('b', 3), invalidEv('b', 4), invalidEv('b', 5), exhaustedEv('b', 6)])),
+    RUN_STATUS_CODES.failed,
+    '耗尽终局（exhausted 封条）→ 销账 → failed run 读 1 非 2',
+  )
+  ok('E1.1 六码：invalid 现场得 2 非 3 + exhausted 封条销账（耗尽死 run 不再永久读 2）')
+
   // 混合现场（计划点名）：1 failed + 1 挂起 → 2 非 1（优先级对齐 scheduler.finish：挂起先判）。
   const mixed = rec({ a: stepEntry('done'), b: stepEntry('failed'), c: stepEntry('blocked') }, [esc('c')])
   assert.equal(runStatusCode(mixed), RUN_STATUS_CODES['blocked-escalation'], '混合现场：1 failed + 1 挂起 → 2 非 1')
@@ -499,6 +519,9 @@ console.log('8. Q4 机器读数契约（六码映射 + --status CLI）')
     ...fixtures.map(([name, record, code]) => [name, record === null ? tornPath : join(dir, `${name}.journal.json`), record === null ? null : JSON.stringify(record), code]),
     ['shape-invalid', badShapePath, null, 4],
     ['file-missing', missingPath, null, 4],
+    // E1.1 验收行「含 invalid 现场跑 salvage --status 得 2 非 3」：活体挂起 + invalid 事件走真 CLI。
+    ['invalid-open', join(dir, 'invalid-open.journal.json'), JSON.stringify(rec({ b: stepEntry('blocked') }, [esc('b'), invalidEv('b', 3), invalidEv('b', 4)])), 2],
+    ['exhausted-closed', join(dir, 'exhausted-closed.journal.json'), JSON.stringify(rec({ b: stepEntry('failed') }, [esc('b'), invalidEv('b', 3), invalidEv('b', 4), invalidEv('b', 5), exhaustedEv('b', 6)])), 1],
   ]
   for (const [name, path, content, code] of cliCases) {
     if (content !== null) writeFileSync(path, content, 'utf8')
@@ -519,6 +542,67 @@ console.log('8. Q4 机器读数契约（六码映射 + --status CLI）')
   assert.ok(usageSpawn.stderr.includes('2 blocked-escalation'), '六码语义随用法行写死')
   assert.equal(runStatusCli(['--status']), 64, 'runStatusCli 可注入 argv 直测（缺路径 → 64）')
   ok('用法错：退出码 64 + 用法行（含六码语义）进 stderr + runStatusCli 注入式可测')
+}
+
+// ---- 9. R2.3 skipped 八态：completed 判据 done||skipped + collectRest skipped 清点 + 步数对账 ----
+console.log('9. R2.3 skipped 打捞面')
+{
+  // 八态步夹具（各自真实迁移链；skipped 走 declared→skipped 合法边）。
+  const walks = {
+    declared: [[null, 'declared']],
+    dispatching: [[null, 'declared'], ['declared', 'dispatching']],
+    running: [[null, 'declared'], ['declared', 'dispatching'], ['dispatching', 'running']],
+    done: [[null, 'declared'], ['declared', 'dispatching'], ['dispatching', 'running'], ['running', 'done']],
+    failed: [[null, 'declared'], ['declared', 'dispatching'], ['dispatching', 'failed']],
+    blocked: [[null, 'declared'], ['declared', 'dispatching'], ['dispatching', 'running'], ['running', 'blocked']],
+    superseded: [[null, 'declared'], ['declared', 'superseded']],
+    skipped: [[null, 'declared'], ['declared', 'skipped']],
+  }
+  const entry = (state) => ({
+    state,
+    attempts: walks[state].filter(([, to]) => to === 'dispatching').length,
+    history: walks[state].map(([from, to], i) => ({ from, to, at: i + 1 })),
+  })
+  const recOf = (states) => ({
+    version: 2,
+    runId: 'run-s9',
+    updatedAt: 1000,
+    steps: Object.fromEntries(Object.entries(states).map(([id, st]) => [id, entry(st)])),
+    engineSessions: [],
+    events: [],
+  })
+  // completed 判据 done||skipped（deriveStatus 与 runStatusCode 双读数口）：全 skipped 落
+  // completed 不落 interrupted——否则会污染 W1.1 终态重灌口径（蓝图 R2.3 条目 11 钉死的回归）。
+  const allSkipped = recOf({ s1: 'skipped', s2: 'skipped' })
+  assert.notEqual(validateJournalRecord(allSkipped), null, '全 skipped record 过形状校验（八态）')
+  assert.equal(runStatusCode(allSkipped), RUN_STATUS_CODES.completed, '全 skipped → 0 completed（旧「every done」判据会误落 3）')
+  const r1 = renderSalvageReport({ runId: 'run-s9', journalRecord: allSkipped, now: fixedClock() })
+  assert.deepEqual([r1.status, r1.statusSource], ['completed', 'journal'], 'deriveStatus：全 skipped → completed')
+  assert.ok(r1.markdown.includes('全步 done/skipped'), 'STATUS_NOTE completed 文案改口径（done/skipped）')
+  // 三向混合：done+skipped → completed；skipped+failed → failed（失败优先）；skipped+declared → interrupted。
+  assert.equal(runStatusCode(recOf({ a: 'done', s: 'skipped' })), RUN_STATUS_CODES.completed, 'done+skipped → completed')
+  assert.equal(runStatusCode(recOf({ f: 'failed', s: 'skipped' })), RUN_STATUS_CODES.failed, 'skipped+failed → failed（失败在场优先于 skipped）')
+  assert.equal(runStatusCode(recOf({ s: 'skipped', d: 'declared' })), RUN_STATUS_CODES.interrupted, 'skipped+declared → interrupted（有步未终态）')
+  // collectRest skipped 清点（此前静默丢步）+ 报告清点行三段齐。
+  const r2 = renderSalvageReport({ runId: 'run-s9', journalRecord: recOf({ p: 'declared', x: 'superseded', k: 'skipped' }), now: fixedClock() })
+  assert.ok(r2.markdown.includes('skipped(跳过·不需要): k'), 'skipped 计入其余步清点')
+  assert.ok(r2.markdown.includes('未派: p') && r2.markdown.includes('superseded(连带作废): x'), '清点行原有两段不动')
+  // 步数对账：八态俱全的 record——失败点节(failed/blocked) + 在飞节(dispatching/running) +
+  // done 节(done) + 清点行(declared/superseded/skipped) 各自清点合计 = 总步数 8，无静默丢步。
+  const all = recOf({ d: 'done', k: 'skipped', f: 'failed', b: 'blocked', g: 'dispatching', r: 'running', p: 'declared', x: 'superseded' })
+  const r3 = renderSalvageReport({ runId: 'run-s9', journalRecord: all, now: fixedClock() })
+  const restAccounted =
+    (r3.markdown.includes('skipped(跳过·不需要): k') ? 1 : 0) +
+    (r3.markdown.includes('未派: p') ? 1 : 0) +
+    (r3.markdown.includes('superseded(连带作废): x') ? 1 : 0)
+  // failurePoints 是失败点+在飞的合并清单（renderSalvageReport: [...failures, ...inflight]）；
+  // inflightPoints 是其中在飞子集。
+  assert.equal(r3.failurePoints.length, 4, '失败点节：failed/blocked/dispatching/running 四行')
+  assert.equal(r3.inflightPoints.length, 2, '其中在飞子集：dispatching+running 两行')
+  assert.equal(r3.doneSteps.length, 1, 'done 节：done 一行')
+  assert.equal(restAccounted, 3, '清点行：declared/superseded/skipped 三段')
+  assert.equal(r3.failurePoints.length + r3.doneSteps.length + restAccounted, 8, '步数对账：4+1+3 = 8 = 总步数（无静默丢步）')
+  ok('R2.3 skipped 打捞面：completed 判据 done||skipped 三向 + 清点行 skipped 段 + 八态步数对账 8/8')
 }
 
 console.log(`\nC3 打捞报告测试：${passed} 项全过`)

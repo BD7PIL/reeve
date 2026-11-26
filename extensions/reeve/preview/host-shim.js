@@ -79,7 +79,7 @@ const err = (message, code) => Object.assign(new Error(message), { code })
 // ---- 场景注入（审计/CI 用；逐页隔离，不碰真实文件）----
 // ?scenario=gate-down|gate-problems|config-missing|config-parse-error|ledger-missing|ledger-denied|
 //           save-fail|apply-stall|stale|slow-read|empty-stats|empty-tasks|free-empty|free-cooling|free-error|gate-running|
-//           runs-absent|runs-fourstate|runs-dag|runs-approval
+//           runs-absent|runs-fourstate|runs-dag|runs-approval|runs-seven
 // ?fixture=ci      正常态用仓库里的夹具（CI 没有真快照/真配置）
 // ?applyDelay=800  写入后多久把新配置"热更"进快照（模拟 GATE ≤5s；apply-stall 时永不）
 const scenario = params.get('scenario') ?? ''
@@ -138,6 +138,7 @@ function patchApplied(snapshot) {
 
 // ---- engine.runs 四态/DAG/审批卡夹具（D 线 UI 验收用；时间戳相对取景时刻，只改这一页）----
 // run 级四态（completed/running/failed/blocked）各一条，声明 kind，带耗时（startedAt）与重试（attempts>1）。
+// R2.3：run-day-report（completed）带一步 skipped——收口判据是 done+skipped 占满，跳过不算未完成。
 function runsFourstate(now) {
   return [
     {
@@ -148,6 +149,7 @@ function runsFourstate(now) {
         { stepId: 'clean-normalize', state: 'done', attempts: 2 },
         { stepId: 'analyze-patterns', state: 'done', attempts: 1 },
         { stepId: 'report-writeup', state: 'done', attempts: 1 },
+        { stepId: 'archive-artifacts', state: 'skipped', attempts: 0 },
       ],
     },
     {
@@ -179,7 +181,8 @@ function runsFourstate(now) {
   ]
 }
 
-// 声明 DAG（steps+deps 菱形：fetch → {clean, analyze…} → report）+ 脚本 phase 时间线（failed 尾红）。
+// 声明 DAG（steps+deps 菱形：fetch → {clean, analyze…} → report → archive）+ 脚本 phase 时间线（failed 尾红）。
+// R2.3：archive-artifacts 是 skipped 叶子步——第七桶节点 + mermaid 源 st-skipped classDef（DAG 断言在查）。
 function runsDag(now) {
   return [
     {
@@ -191,6 +194,7 @@ function runsDag(now) {
         { stepId: 'analyze-patterns', state: 'running', attempts: 1, deps: ['clean-normalize'] },
         { stepId: 'cross-check', state: 'running', attempts: 2, deps: ['clean-normalize'], description: 'Spot-check duplicates' },
         { stepId: 'report-writeup', state: 'declared', attempts: 0, deps: ['analyze-patterns', 'cross-check'] },
+        { stepId: 'archive-artifacts', state: 'skipped', attempts: 0, deps: ['report-writeup'] },
       ],
     },
     {
@@ -198,6 +202,21 @@ function runsDag(now) {
       startedAt: now - 9 * 60_000, updatedAt: now - 60_000,
       steps: [],
       phases: ['collect', 'analyze', 'verify', 'publish'],
+    },
+  ]
+}
+
+// R2.3 七桶补齐：skipped 步（done+skipped 占满 → ok 计数徽标；skip 级联链清点）。
+function runsSeven(now) {
+  return [
+    {
+      runId: 'run-comp-skipped', kind: 'declaration', status: 'completed',
+      startedAt: now - 6 * 60_000, updatedAt: now - 2 * 60_000,
+      steps: [
+        { stepId: 'probe-a', state: 'done', attempts: 1 },
+        { stepId: 'probe-b', state: 'skipped', attempts: 0 },
+        { stepId: 'cleanup', state: 'skipped', attempts: 0 },
+      ],
     },
   ]
 }
@@ -268,7 +287,10 @@ function applyScenario(snapshot) {
   if (scenario === 'runs-absent') out.engine = null
   if (scenario === 'runs-fourstate') out.engine = { runs: runsFourstate(now) }
   if (scenario === 'runs-dag') out.engine = { runs: runsDag(now) }
-  if (scenario === 'runs-approval') out.engine = { runs: runsApproval(now) }
+  // runs-approval 页捎带一条 completed-with-skips 的声明 run（R2.3：脚本路径无步状态机，skipped
+  // 只在声明步上——审批卡不吃这行检查，页面上有得看即可）
+  if (scenario === 'runs-approval') out.engine = { runs: [...runsApproval(now), ...runsSeven(now)] }
+  if (scenario === 'runs-seven') out.engine = { runs: runsSeven(now) }
   return out
 }
 

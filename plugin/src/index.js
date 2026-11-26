@@ -31,7 +31,8 @@ import { Ledger } from './ledger.js'
 import { acquireAdmissionRuntime } from './concurrency.js'
 import { Supervisor } from './supervisor.js'
 import { reconcileParent } from './reconcile.js'
-import { SnapshotWriter, buildSnapshot, projectAgentTable } from './snapshot.js'
+import { SnapshotWriter, buildSnapshot, projectAgentTable, projectEngineRuns } from './snapshot.js'
+import { defaultJournalRoot, engineRuns, rehydrateTerminalJournals } from './engine/runs-registry.js'
 import { SUBAGENT_ROSTER, withRoster } from './roster.js'
 import { probeGate, startGate } from './gate/gate.js'
 import { defaultFallbackConfigPath } from './gate/config.js'
@@ -145,12 +146,34 @@ export default {
           endpoint: endpointState,
           stats: statsState,
           gate: gateState,
+          engine: projectEngineRuns(engineRuns.all()),
         })
       snapshotFlush = () => snapshot.schedule(build)
       ledger.onChange = () => snapshot.schedule(build)
       snapshot.schedule(build)
       void snapshot.flush().catch(() => {})
       logger.debug(`[reeve] 台账快照开启：${snapshotPath}`)
+
+      // ---- W1.1：engine.runs 注册表 → 快照 engine 段（面板步卡真数据源）----
+      // 重启语义 = 终态 journal 重灌：扫 journal root（options.engineJournalRoot 缺省
+      // ~/.reeve/journals），salvage 六码 0/1/2/3 fold 进注册表；mid-flight 永不以 running 显示
+      // （半途 run 如实落 interrupted——runs-registry.js 头注钉死口径），深挖走 salvage 报告通道。
+      // 失败只记日志：记账的正确性绝不依赖这个视图。
+      try {
+        const scan = rehydrateTerminalJournals({ root: options.engineJournalRoot ?? defaultJournalRoot() })
+        if (scan.scanned > 0 || scan.errors.length > 0) {
+          logger.debug(
+            `[reeve] engine.runs 重灌：扫 ${scan.scanned} 份 journal，fold ${scan.folded}、` +
+              `跳过 ${scan.skipped}${scan.errors.length > 0 ? `；${scan.errors.join('；')}` : ''}`,
+          )
+        }
+      } catch (err) {
+        logger.debug(`[reeve] engine.runs 重灌失败（忽略）：${String(err).slice(0, 160)}`)
+      }
+      // 记账变了就刷快照（ledger.onChange 同款）；重灌完立刻推一把——首次 flush 的 build 在
+      // 重灌前排的队，fold 进来的旧 run 要这一下才进第一份快照。
+      engineRuns.onChange = () => snapshotFlush()
+      snapshotFlush()
     }
 
     // ---- 端点自举：首次启动时把 providers.reeve 写进引擎配置（opt-out：options.ownEndpoint === false）----

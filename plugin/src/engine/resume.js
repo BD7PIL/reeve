@@ -6,14 +6,17 @@
 // T3.4 用 mock 的 calls 数组取数，证的是重跑侧不给已完成步派发）与「未完成」（待重跑）。
 // matchAmend(oldDecl, newDecl) 给修订过的声明判定哪些步可沿用旧 run 的 journal 进度。
 //
-// 分类口径（§5-T3.4 四断言的实现侧依据）：
+// 分类口径（§5-T3.4 四断言的实现侧依据 + R2.3 第三桶）：
 //   completed: Map<stepId, result> —— journal 里 state='done' 的步。result = done 迁移的
 //     payload 原样深拷贝（scheduler 惯例形 { result: { text }, sessionId }；resume 不解释
 //     payload 内部字段——「journal 返还」就是字面意思）。无 payload 的 done 归一为 {}。
-//   pending: stepId[] —— 声明序中一切非 done 的步：未播种 / declared / 在飞（dispatching、
+//   skipped: stepId[]（R2.3）—— state='skipped' 的步独立第三桶：不入 completed（无 result
+//     可返还）也不入 pending（纯「不需要」，重驱动无意义），消费方按不重驱动处理；其下游
+//     由调度器续跑的预扫种子重评（skip 级联/run_if）。
+//   pending: stepId[] —— 声明序中一切非 done/skipped 的步：未播种 / declared / 在飞（dispatching、
 //     running）/ failed / blocked / superseded 全算「未完成」。在飞步重跑、废步复活、
 //     cooldown 与终态回写是调用方接线（§1 failed→dispatching 重入边；scheduler.js 只接
-//     declared/done，mid-flight 恢复按规格归本步——接线形态见 engine-resume.test.mjs 的
+//     declared/done/skipped，mid-flight 恢复按规格归本步——接线形态见 engine-resume.test.mjs 的
 //     redrive 夹具，S8 试点同一套）。
 //
 // 保守判定（journal 三铁律的读端镜像）：
@@ -59,8 +62,9 @@ export function promptFingerprint(prompt) {
  * resume 侧断言因此落在「恢复接线遇写失败即停、零派发」，见测试）。
  * @param {*} declaration 引擎运行声明（先过 validateDeclaration，不合法 = TypeError）
  * @param {*} journal createJournal 产物（或同面注入件：getStepState + status）
- * @returns {{ completed: Map<string, object>, pending: string[] }}
- *   completed 值 = done 迁移 payload 深拷贝（无 payload 归一 {}）；pending 为声明序 stepId。
+ * @returns {{ completed: Map<string, object>, pending: string[], skipped: string[] }}
+ *   completed 值 = done 迁移 payload 深拷贝（无 payload 归一 {}）；pending 为声明序 stepId；
+ *   skipped（R2.3 第三桶）为声明序跳过步——不入 completed 也不入 pending，消费方按不重驱动处理。
  * @throws {TypeError} declaration 不合法 / journal 缺 face / journal 归属 run 与声明 runId 不符
  */
 export function resume(declaration, journal) {
@@ -77,6 +81,7 @@ export function resume(declaration, journal) {
   }
   const completed = new Map()
   const pending = []
+  const skipped = []
   for (const step of declaration.steps) {
     // torn/degraded/未知步 → null → 保守归「未完成」（宁可重跑，不可假完成）
     const known = journal.getStepState(step.stepId)
@@ -84,11 +89,16 @@ export function resume(declaration, journal) {
       // done 是终态（无出边），尾条即 done 迁移；倒序找是防御手搓 record 的形状漂移
       const tail = [...(Array.isArray(known.history) ? known.history : [])].reverse().find((h) => isPlainObject(h) && h.to === 'done')
       completed.set(step.stepId, tail && tail.payload !== undefined ? structuredClone(tail.payload) : {})
+    } else if (known && known.state === 'skipped') {
+      // R2.3 第三桶：skipped 是终态（无出边）但不是「已完成」（无 result 可返还）也不是
+      // 「待重跑」（纯「不需要」）——独立清点，消费方按不重驱动处理（调度器续跑时由预扫
+      // 种子重评其下游：skip 级联/run_if 重评）。
+      skipped.push(step.stepId)
     } else {
       pending.push(step.stepId)
     }
   }
-  return { completed, pending }
+  return { completed, pending, skipped }
 }
 
 /**
@@ -207,6 +217,9 @@ export function matchAmend(oldDecl, newDecl, oldJournal) {
  * 没跑完 → 新 run 重跑）；changed/added/dropped = matchAmend 原样（changed 不导入——字节级；
  * dropped 的旧进度随旧 run 弃置）。carried 步的失败阶段 stage ∈ declared|dispatching|running|done
  * （导入落账链的第一条失败迁移）。
+ * R2.3 既定语义（写明防再议）：导入只认 done——旧 journal 里 skipped 的命中步不导入（无
+ * result 可返还、重驱动无意义），落 rerun → 新 run 以 declared 起步，由调度器预扫种子/skip
+ * 级联/run_if 重评（可能再次 skipped，零 driver 调用）；不发明「导入 skipped」的第四种落账。
  *
  * 失败分轨：程序级接线错误（声明不合法 / oldJournal 缺 face / oldJournal 与 oldDecl runId
  * 不符 / storage 形状坏）→ TypeError fail-fast；数据级不可用（旧 journal torn / 新 journal

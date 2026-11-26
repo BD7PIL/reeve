@@ -1,7 +1,7 @@
 // 台账快照：投影正确性 + 原子性 + opt-in。
 // 跑法：node test/snapshot.mjs
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises'
+import { mkdtemp, open, readFile, readdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -86,6 +86,35 @@ const dir = await mkdtemp(join(tmpdir(), 'reeve-snap-'))
   w.schedule(() => buildSnapshot([]))
   assert.equal(await w.flush(), false) // 不抛，只是 false
   ok('写失败只返回 false，不抛异常')
+}
+
+// ---- 5b. Windows 句柄占用：rename EPERM → 重试一次（2026-11-26 批次 D 门禁实证的失败缝）----
+{
+  const path = join(dir, 'contended.json')
+  await writeFile(path, 'old', 'utf8')
+  // (a) 句柄在重试窗（150ms）内关掉：第一次 rename EPERM → 重试成功 → true 且内容到位
+  {
+    const hold = await open(path, 'r') // Windows 实测：目标被只读句柄持着 → rename EPERM
+    const w = new SnapshotWriter({ path, logger: silent, debounceMs: 1 })
+    w.schedule(() => buildSnapshot([{ taskID: 'retry-win', state: 'running' }], { now: 1 }))
+    const closer = setTimeout(() => void hold.close(), 25) // 25ms 关 << 150ms 重试窗（余量 6×）
+    assert.equal(await w.flush(), true, 'EPERM 重试成功（句柄已在窗口内释放）')
+    clearTimeout(closer)
+    assert.equal(JSON.parse(await readFile(path, 'utf8')).tasks[0].taskID, 'retry-win')
+  }
+  // (b) 句柄越过重试窗还持着：重试也败 → false、不抛、旧文件分毫未动（失败只记日志的老规矩）
+  {
+    const pathB = join(dir, 'contended-b.json')
+    await writeFile(pathB, 'old', 'utf8')
+    const hold = await open(pathB, 'r')
+    const w = new SnapshotWriter({ path: pathB, logger: silent, debounceMs: 1 })
+    w.schedule(() => buildSnapshot([{ taskID: 'retry-lose', state: 'running' }], { now: 2 }))
+    const closer = setTimeout(() => void hold.close(), 600) // 越过 150ms 窗口
+    assert.equal(await w.flush(), false, '重试越窗仍败 → 如实 false，不抛')
+    clearTimeout(closer)
+    assert.equal(await readFile(pathB, 'utf8'), 'old', '失败路径不动旧文件')
+  }
+  ok('Windows rename EPERM：窗口内释放则重试成功；越窗仍败如实 false（旧内容不动）')
 }
 
 // ---- 6. 台账变更会触发 onChange（快照是"变更驱动"，不是轮询）----

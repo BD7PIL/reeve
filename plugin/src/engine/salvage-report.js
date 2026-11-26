@@ -56,7 +56,9 @@ export const SALVAGE_REPORT_SUFFIX = '.report.md'
 const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
 const brief = (v) => String(v?.message ?? v).slice(0, 160)
 
-/** journal 步状态 → 报告节的归桶：failed/blocked = 计划钉死的失败点；dispatching/running = 在飞中断点。 */
+/** journal 步状态 → 报告节的归桶：failed/blocked = 计划钉死的失败点；dispatching/running = 在飞中断点。
+ * R2.3 决定成立：双列表都不含 skipped——跳过不是失败点也不是中断点（纯「不需要」，无重驱动
+ * 价值），只进 collectRest 清点，不进失败点节。 */
 const FAILURE_STATES = Object.freeze(['failed', 'blocked'])
 const INFLIGHT_STATES = Object.freeze(['dispatching', 'running'])
 
@@ -162,17 +164,20 @@ function collectFailurePoints(record) {
   return { failures, inflight }
 }
 
-/** 其余步清点（声明序无关——按 record.steps 键序）：declared 未派 / superseded 连带作废。 */
+/** 其余步清点（声明序无关——按 record.steps 键序）：declared 未派 / superseded 连带作废 /
+ * skipped 跳过（R2.3：skip 级联/耗尽/续跑现场的跳过步——此前静默丢步，步数对不上账）。 */
 function collectRest(record) {
   const pending = []
   const superseded = []
+  const skipped = []
   const steps = isPlainObject(record?.steps) ? record.steps : {}
   for (const [stepId, step] of Object.entries(steps)) {
     if (!isPlainObject(step) || typeof step.state !== 'string') continue
     if (step.state === 'superseded') superseded.push(stepId)
+    else if (step.state === 'skipped') skipped.push(stepId)
     else if (step.state === 'declared') pending.push(stepId)
   }
-  return { pending, superseded }
+  return { pending, superseded, skipped }
 }
 
 /**
@@ -208,7 +213,9 @@ function collectPatches(record, errors) {
 
 /**
  * journal 终局推导（outcome 缺席时的兜底；口径见头注）：failed/superseded → failed；
- * blocked → blocked；有步未全终态 → interrupted；无步记账（脚本路径）→ unknown。
+ * blocked → blocked；全步 done/skipped（R2.3：skipped 链=纯「不需要」不算失败也不算半途，
+ * 否则全 skipped 现场会误落 interrupted 污染终态重灌口径）→ completed；有步未全终态 →
+ * interrupted；无步记账（脚本路径）→ unknown。
  */
 function deriveStatus(record) {
   if (!isPlainObject(record)) return 'unknown'
@@ -218,7 +225,7 @@ function deriveStatus(record) {
   if (states.length === 0) return 'unknown'
   if (states.some((state) => state === 'failed' || state === 'superseded')) return 'failed'
   if (states.some((state) => state === 'blocked')) return 'blocked'
-  if (states.every((state) => state === 'done')) return 'completed'
+  if (states.every((state) => state === 'done' || state === 'skipped')) return 'completed'
   return 'interrupted'
 }
 
@@ -227,7 +234,7 @@ const STATUS_NOTE = Object.freeze({
   failed: '（journal 推导——有 failed/superseded 步）',
   blocked: '（journal 推导——有 blocked 步）',
   interrupted: '（journal 推导——run 主体未交终局，步停在半途；现场见失败点节）',
-  completed: '（journal 推导——全步 done）',
+  completed: '（journal 推导——全步 done/skipped）',
   unknown: '（无法推导——盘上无步记账；脚本路径的终局标记只在 run 主体广播、不落盘）',
 })
 
@@ -375,10 +382,11 @@ export function renderSalvageReport(input = {}) {
     lines.push('')
   }
 
-  // ---- 其余步清点（一行；declared 未派与 superseded 连带作废不在上两节，缺席会让读者误读全貌）----
+  // ---- 其余步清点（一行；declared 未派 / superseded 连带作废 / skipped 跳过不在上两节，缺席会让读者误读全貌）----
   const restParts = []
   if (rest.pending.length > 0) restParts.push(`未派: ${rest.pending.join(', ')}`)
   if (rest.superseded.length > 0) restParts.push(`superseded(连带作废): ${rest.superseded.join(', ')}`)
+  if (rest.skipped.length > 0) restParts.push(`skipped(跳过·不需要): ${rest.skipped.join(', ')}`)
   lines.push(restParts.length > 0 ? `其余步清点：${restParts.join(' · ')}` : '其余步清点：无')
 
   const markdown = `${lines.join('\n')}\n`
@@ -533,6 +541,10 @@ const RUN_STATUS_NAMES = new Map(Object.entries(RUN_STATUS_CODES).map(([name, co
  * 同一步可多次挂起-答复（挂起→答复→再挂起），按事件序逐对消耗：escalated 入账、answered
  * 销账；销账时不越步Id乱配（本步无挂起则不误销别步——防手搓 journal 的重复答复串味）。
  * payload 缺可用 stepId 的事件归全局兜底桶（scheduler 落盘必带 stepId，此桶纯防御）。
+ * E1.1 补一条销账事件：escalation-invalid-exhausted（答复 invalid 重答计数耗尽 → 步 failed
+ * 的终局封条）——耗尽现场若不销账，死透的 failed run 会被永久误读成 2（blocked-escalation），
+ * 污染 W1.1 终态重灌的六码口径。E1.2 的 REJECT 终局**不需要**额外封条：拒绝也先落
+ * escalation-answered（payload 带 reject:true），配对销账走既有分支。
  */
 function hasPendingEscalation(record) {
   const events = Array.isArray(record?.events) ? record.events : []
@@ -545,7 +557,7 @@ function hasPendingEscalation(record) {
     if (event.type === 'escalated') {
       if (stepId === null) openUnknown += 1
       else open.set(stepId, (open.get(stepId) ?? 0) + 1)
-    } else if (event.type === 'escalation-answered') {
+    } else if (event.type === 'escalation-answered' || event.type === 'escalation-invalid-exhausted') {
       if (stepId !== null && (open.get(stepId) ?? 0) > 0) open.set(stepId, open.get(stepId) - 1)
       else if (stepId === null && openUnknown > 0) openUnknown -= 1
     }
@@ -579,7 +591,8 @@ export function runStatusCode(record) {
     .filter((state) => state !== null)
   if (states.length === 0) return RUN_STATUS_CODES.unknown // 脚本路径 record 无步记账——推导不出就明说
   if (states.some((state) => state === 'failed' || state === 'superseded')) return RUN_STATUS_CODES.failed
-  if (states.every((state) => state === 'done')) return RUN_STATUS_CODES.completed
+  // R2.3：completed 判据 done||skipped（skipped 链=纯「不需要」——全 skipped 现场落 0 不落 3）
+  if (states.every((state) => state === 'done' || state === 'skipped')) return RUN_STATUS_CODES.completed
   return RUN_STATUS_CODES.interrupted // declared/dispatching/running/blocked（无挂起佐证）——死在半途
 }
 

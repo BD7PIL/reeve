@@ -23,6 +23,33 @@
 //         retry-pending 显示 / 结构性四臂与 timeout 不进重试环）+ cooldown 生效与跳过 +
 //         叶子步 cooldown 期 run 不收口 + journal 旧 record 无版本字段可读 + retry/fs 参数面
 //         + escalation×schema 判定序（问句先于校验）。
+//   R2.1（蓝图 next-round-plan-v5.md §2 R2.1）：trigger_rule 三档编译错三态（非枚举附 Q1 候选 /
+//         any·all-done 空 deps）+ 菱形 fetch→{a-fail,b-done}→join 三档（缺省零影响回归·逐位现行为 /
+//         a-fail 先于 b-done 落账顺序变体 / 逆序 b-done 先派 join 后败不取消）+ claimed 悬挂窗守卫
+//         （cap 闸门悬挂窗内 dep 失败不废 claimed 步）+ any-succeeded 耗尽场收口不悬挂 + all-done
+//         负向级联（全 deps failed 仍 join——补偿载体语义）。
+//   R2.3（蓝图 next-round-plan-v5.md §2 R2.3）：skipped 终态八态落地——真值表可测行 2/3/5/8/
+//         9/11/13（run_if 行 12/14-17 随 R2.2 在 §18；REJECT 行 18 归 E1.2）+ skip 级联②递归（via=
+//         cascade）+ 耗尽③分流（全 skipped→skipped / 失败在场→superseded，via=
+//         any-succeeded-exhausted）+ A1 续跑种子（skipped dep 下游闭合零 driver 收口 completed；
+//         全 skipped journal 重入零派发）+ skipped 事件面 + finish skipped 桶。
+//   R2.2（蓝图 next-round-plan-v5.md §2 R2.2）：run_if 条件执行——run() 编译门 TypeError 面 +
+//         真值表行 12（all-done 补偿门 run_if "main:failed" 开→清理步派；反向 join-ready 但假→
+//         skipped via=run-if）/ 行 14（{skipped,superseded} join-ready 后按 run_if 真/假两向）/
+//         行 15（决定性假→skipped+级联②，事件 run-if 先 cascade 后）/ 行 16（引用非终态→停
+//         declared 延迟求值不派不跳，loop-top 重查收敛派发）/ 行 17（bare ≡ 终态非跳过两向，
+//         载体 all-done——与级联②/耗尽③正交的边界）。
+//   R2.4（蓝图 §2 R2.4）：补偿清理步模式化验收件（无新机制）——主链失败+清理步（all-done+
+//         run_if "main:failed"）照跑、成功臂门关跳过（双臂对照）；清理步自身失败如实按普通
+//         terminalFailure（连败计数第 3 触熔断 → run blocked，lastStep=cleanup）；REJECT 现场
+//         占位（E1.2 在 B 批，以 failed 上游等价构造，多载体按态标签门开合）。
+//   E1.1（蓝图 §2 E1.1）：escalation 答复 schema 验证 + invalid 上限——步级 answer_schema
+//         （validateValue 复用）合法过 / 非法三态（not-json/type-mismatch/unknown-field：只记
+//         escalation-invalid、不销账、不重派、六码 2 不漂 3）/ 换新答复第三次耗尽（failed+
+//         escalation-invalid-exhausted stamp，计熔断）/ 同答复重拉不耗尽（去重）/ 重启计数
+//         仍在（事件流推导，预置事件计入）/ 无 answer_schema 步逐位不变 / payload 截断
+//         （首错路径 ≤4 段每段 ≤32 字符 + 类别，长键名与答复原文零回显）/ 插入顺序
+//         （REJECT 判定位先于 schema 校验——E1.2 行为面随 engine-p4-E.test.mjs §12）。
 //
 // 夹具全合成（内存 storage + 可控时钟 + 手工喂事件的总线）；replay 录制件属 S7a，本文件不得引用。
 // 期望逐行来自规格；实现与规格冲突时改实现，不改这里的期望。
@@ -32,9 +59,11 @@ import assert from 'node:assert/strict'
 
 import { Admission } from '../src/concurrency.js'
 import { retryPrompt } from '../src/engine/ask.js'
-import { DECLARATION_DEFAULTS, validateValue } from '../src/engine/declaration.js'
+import { DECLARATION_DEFAULTS, TRIGGER_RULES, validateDeclaration, validateValue } from '../src/engine/declaration.js'
+import { ESCALATION_REJECT_KEYWORD, escalationInvalidCount, escalationPrompt } from '../src/engine/escalation.js'
 import { createDriver } from '../src/engine/driver.js'
-import { createJournal } from '../src/engine/journal.js'
+import { createJournal, validateJournalRecord } from '../src/engine/journal.js'
+import { runStatusCode } from '../src/engine/salvage-report.js'
 import { RETRYABLE_REASONS, RETRY_COOLDOWN_MS, RUN_FAILURE_LIMIT, SWEEP_TICK_MS, ABORT_CODE, NOT_FRESH_CODE, run } from '../src/engine/scheduler.js'
 
 let passed = 0
@@ -133,12 +162,12 @@ const fakeFs = ({ files = [], dirs = [], home = '/home/u' } = {}) => {
 }
 
 /** 一套测试装具：journal + mock driver + run() 同时起跑；计数两级广播（scheduler 的 run 事件 / journal 的盘上事件）。 */
-const rig = ({ runId, steps, scenarios = [], now = manualClock(), fault = null, journalFault = null, storage = memStorage(), cap, directory, events, driver: customDriver, retry, fs }) => {
+const rig = ({ runId, steps, scenarios = [], now = manualClock(), fault = null, journalFault = null, storage = memStorage(), cap, directory, events, driver: customDriver, retry, fs, escalation }) => {
   const runEvents = []
   const journalEvents = []
   const journal = createJournal({ storage, runId, fault: journalFault, now, onEvent: (e) => journalEvents.push(e) })
   const driver = customDriver ?? createDriver('mock', { scenarios, now, fault })
-  const p = run({ runId, steps }, { journal, driver, cap, fault, directory, events, now, onEvent: (e) => runEvents.push(e), retry, fs })
+  const p = run({ runId, steps }, { journal, driver, cap, fault, directory, events, now, onEvent: (e) => runEvents.push(e), retry, fs, escalation })
   return { p, journal, driver, storage, runEvents, journalEvents, now }
 }
 
@@ -1279,7 +1308,7 @@ console.log('14. 旧 journal record 兼容')
     assert.equal(j0.appendStepState('w', from, to, payload).ok, true, `播种 ${from}→${to}`)
   }
   const rec = JSON.parse(storage.read())
-  assert.equal(rec.version, 1, '新写 record 带版本')
+  assert.equal(rec.version, 2, '新写 record 带版本（R2.3 起 v2）')
   delete rec.version // 退化成旧形状
   storage.write(JSON.stringify(rec))
   const warns = []
@@ -1337,4 +1366,1082 @@ console.log('15. P1.2 参数面与判定序')
   ok('P1.2 参数面：retry/fs 五路 TypeError + cooldownMs=0/fs=null 合法边 + escalation 在 schema 前不过校验')
 }
 
-console.log(`\n引擎调度器测试（S4 门：T3.2 + T3.2b + T3.5 scheduler 侧）：${passed} 项全过`)
+// ---- 16. R2.1 trigger_rule 三档 + cascade 感知（蓝图 next-round-plan-v5.md §2 R2.1）----
+console.log('16. R2.1 trigger_rule 三档与 cascade 分流')
+{
+  // 编译错三态（声明面）：①非枚举附 Q1 候选；②any-succeeded+空 deps；③all-done+空 deps。
+  // 三档枚举值与缺省（无字段）全过编译——缺省声明零影响的第一半证据（第二半在菱形三档的行为面）。
+  const trDecl = (rule, deps) => ({
+    runId: 'run-tr',
+    steps: [
+      step('fetch'),
+      step('a', ['fetch']),
+      step('b', ['fetch']),
+      { stepId: 'join', prompt: P('join'), deps, ...(rule !== undefined ? { trigger_rule: rule } : {}) },
+    ],
+  })
+  const jFail = validateDeclaration(trDecl('all-succeed', ['a', 'b']))
+  assert.equal(jFail.ok, false, '非枚举 trigger_rule 拒')
+  assert.ok(
+    jFail.errors.some((e) => e.includes('steps[3].trigger_rule') && e.includes('最近候选 "all-succeeded"')),
+    `非枚举附 Q1 Did-you-mean 候选：\n${jFail.errors.join('\n')}`,
+  )
+  const Jtr = () => createJournal({ storage: memStorage(), runId: 'run-tr', now: manualClock() })
+  await assert.rejects(
+    run(trDecl('all-succeed', ['a', 'b']), { journal: Jtr(), driver: createDriver('mock', { scenarios: [], now: manualClock() }) }),
+    TypeError,
+    'run() 对非枚举同拒（TypeError 程序错误面）',
+  )
+  const emptyAny = validateDeclaration(trDecl('any-succeeded', []))
+  assert.ok(emptyAny.errors.some((e) => e.includes('"any-succeeded" 需要 deps 至少 1 项')), `any-succeeded+空 deps 编译错：\n${emptyAny.errors.join('\n')}`)
+  const emptyAll = validateDeclaration(trDecl('all-done', []))
+  assert.ok(emptyAll.errors.some((e) => e.includes('"all-done" 需要 deps 至少 1 项')), `all-done+空 deps 编译错：\n${emptyAll.errors.join('\n')}`)
+  for (const rule of TRIGGER_RULES) {
+    assert.equal(validateDeclaration(trDecl(rule, ['a', 'b'])).ok, true, `枚举 ${rule}（deps 非空）过编译`)
+  }
+  assert.equal(validateDeclaration(trDecl(undefined, ['a', 'b'])).ok, true, '缺省（无 trigger_rule 字段）过编译')
+  ok('R2.1 编译错三态：非枚举附 Q1 候选 / any-succeeded+空 deps / all-done+空 deps；三档+缺省过编译')
+}
+
+// 菱形 join 驱动：fetch→{a-fail, b-done}→join。a 的脚本首轮 poll 即 failed（t0）、b 两轮 poll 才
+// done（t1=t0+100，中间显式推进时钟）——journal 时间戳钉死「a-fail 先于 b-done 落账」的顺序变体。
+const diamondJoin = async ({ rule, midLabel }) => {
+  const bus = makeEvents()
+  const clock = manualClock(50_000)
+  const r = rig({
+    runId: `run-tr-${rule ?? 'default'}`,
+    steps: [
+      step('fetch'),
+      step('a', ['fetch']),
+      step('b', ['fetch']),
+      { stepId: 'join', prompt: P('join'), deps: ['a', 'b'], ...(rule !== undefined ? { trigger_rule: rule } : {}) },
+    ],
+    scenarios: [
+      sc('fetch', [{ status: 'done', text: 'F' }]),
+      sc('a', [{ status: 'failed', errorPart: 'boom' }]),
+      sc('b', [{ status: 'running' }, { status: 'done', text: 'B' }]),
+      sc('join', [{ status: 'done', text: 'J' }]),
+    ],
+    now: clock,
+    events: bus.events,
+  })
+  await until(() => createIds(r.driver).length >= 1, 'fetch 派发')
+  bus.feed(idleEv()) // poll fetch → done
+  await until(() => r.journal.getStepState('fetch')?.state === 'done', 'fetch done')
+  await until(() => r.journal.getStepState('a')?.state === 'running' && r.journal.getStepState('b')?.state === 'running', 'a、b 在飞')
+  bus.feed(idleEv()) // poll a → failed（t0）；poll b → running
+  await until(() => r.journal.getStepState('a')?.state === 'failed', 'a 失败落账（t0）')
+  if (midLabel) {
+    await tick()
+    assert.equal(r.journal.getStepState('join').state, 'declared', `${midLabel}：a 失败在场不废——join 停 declared 等 join`)
+    assert.ok(!createIds(r.driver).includes(P('join')), `${midLabel}：失败在场不派 join`)
+  }
+  clock.advance(100)
+  bus.feed(idleEv()) // poll b → done（t1）
+  await until(() => r.journal.getStepState('b')?.state === 'done', 'b done 落账（t1）')
+  if (rule !== undefined) await until(() => r.journal.getStepState('join')?.state === 'running', 'join join-ready 派发在飞')
+  bus.feed(idleEv()) // poll join → done（join 已派时；缺省变体无在飞步，此 feed 无消费无害）
+  const out = await settle(r.p)
+  return { ...r, out, clock, bus }
+}
+
+{
+  // 缺省（无 trigger_rule 字段）= all-succeeded：失败级联作废 join——现行为逐位维持（菱形形状回归）。
+  const { out, journal, driver, runEvents } = await diamondJoin({ rule: undefined })
+  assert.equal(out.status, 'failed', '缺省：有失败步 → run failed')
+  assert.deepEqual([out.completed, out.failed, out.superseded, out.pending], [['fetch', 'b'], ['a'], ['join'], []], '缺省：join 未派先废')
+  const joinJ = journal.getStepState('join')
+  assert.deepEqual([joinJ.state, joinJ.attempts], ['superseded', 0], 'join 未派先废（attempts=0）')
+  assert.deepEqual(joinJ.history.at(-1).payload, { reason: 'dep-failed', via: 'a' }, 'superseded payload 记失败源（现行为逐位维持）')
+  assert.deepEqual(createIds(driver), [P('fetch'), P('a'), P('b')], 'join 永不派发')
+  assert.ok(
+    journal.getStepState('a').history.find((e) => e.to === 'failed').at < journal.getStepState('b').history.find((e) => e.to === 'done').at,
+    '顺序变体：a-fail 落账严格先于 b-done（journal 时间戳）',
+  )
+  assert.deepEqual(
+    runEvents.map((e) => [e.type, e.stepId ?? null]),
+    [['dispatch', 'fetch'], ['step-done', 'fetch'], ['dispatch', 'a'], ['dispatch', 'b'], ['step-failed', 'a'], ['superseded', 'join'], ['step-done', 'b'], ['run-failed', null]],
+    '广播序列：失败→废下游→另一支照常（现行为同构）',
+  )
+  ok('R2.1 缺省声明零影响回归（菱形）：join superseded via a，payload/事件序现行为逐位维持')
+}
+{
+  const { out, journal, driver, runEvents } = await diamondJoin({ rule: 'any-succeeded', midLabel: 'any-succeeded' })
+  assert.equal(out.status, 'failed', 'a 失败仍在 → run failed')
+  assert.deepEqual([out.completed, out.failed, out.superseded, out.pending], [['fetch', 'b', 'join'], ['a'], [], []], 'any-succeeded：b done 即 join（≥1 dep done），join 跑完')
+  assert.deepEqual(createIds(driver), [P('fetch'), P('a'), P('b'), P('join')], 'join 派发（晚于 b done）')
+  assert.ok(
+    journal.getStepState('a').history.find((e) => e.to === 'failed').at < journal.getStepState('b').history.find((e) => e.to === 'done').at,
+    '顺序变体：a-fail 落账严格先于 b-done',
+  )
+  assert.ok(
+    journal.getStepState('b').history.find((e) => e.to === 'done').at <= journal.getStepState('join').history.find((e) => e.to === 'dispatching').at,
+    'join 派发不早于 b-done（失败在场时未派、b-done 才派）',
+  )
+  const evSeq = runEvents.map((e) => [e.type, e.stepId ?? null])
+  assert.ok(evSeq.every(([t]) => t !== 'superseded'), 'any-succeeded：失败在场零 superseded 事件（不废）')
+  assert.ok(
+    evSeq.findIndex(([, s]) => s === 'join') > evSeq.findIndex(([t, s]) => t === 'step-done' && s === 'b'),
+    'join 的 dispatch 晚于 b 的 step-done',
+  )
+  ok('R2.1 any-succeeded：失败在场不废留 declared，b done 即派（a-fail 先于 b-done 顺序变体）')
+}
+{
+  const { out, journal, driver } = await diamondJoin({ rule: 'all-done', midLabel: 'all-done' })
+  assert.equal(out.status, 'failed', 'a 失败仍在 → run failed')
+  assert.deepEqual([out.completed, out.failed, out.superseded, out.pending], [['fetch', 'b', 'join'], ['a'], [], []], 'all-done：全 deps 终态（failed+done）即 join，join 跑完')
+  assert.deepEqual(createIds(driver), [P('fetch'), P('a'), P('b'), P('join')], 'join 派发')
+  ok('R2.1 all-done：失败在场不废，全 deps 终态即 join-ready——补偿载体语义（a-fail 先于 b-done 顺序变体）')
+}
+{
+  // 逆序变体：b 先 done（join ≥1 dep done 即派），a 后 failed——在飞 join 不取消（其余前驱继续跑）。
+  const bus = makeEvents()
+  const clock = manualClock(60_000)
+  const { p, journal, driver } = rig({
+    runId: 'run-tr-any-rev',
+    steps: [step('fetch'), step('a', ['fetch']), step('b', ['fetch']), { stepId: 'join', prompt: P('join'), deps: ['a', 'b'], trigger_rule: 'any-succeeded' }],
+    scenarios: [
+      sc('fetch', [{ status: 'done', text: 'F' }]),
+      sc('a', [{ status: 'running' }, { status: 'failed', errorPart: 'late-boom' }]),
+      sc('b', [{ status: 'done', text: 'B' }]),
+      sc('join', [{ status: 'running' }, { status: 'done', text: 'J' }]),
+    ],
+    now: clock,
+    events: bus.events,
+  })
+  await until(() => createIds(driver).length >= 1, 'fetch 派发')
+  bus.feed(idleEv())
+  await until(() => journal.getStepState('a')?.state === 'running' && journal.getStepState('b')?.state === 'running', 'a、b 在飞')
+  bus.feed(idleEv()) // poll a → running；poll b → done（t0）
+  await until(() => journal.getStepState('b')?.state === 'done', 'b done（t0）')
+  await until(() => createIds(driver).length >= 4, 'join 于 b-done 即派（≥1 dep done，不等 a）')
+  await until(() => journal.getStepState('join')?.state === 'running', 'join 在飞')
+  clock.advance(100)
+  bus.feed(idleEv()) // poll a → failed（t1）；poll join → running
+  await until(() => journal.getStepState('a')?.state === 'failed', 'a 失败落账（t1，晚于 join 派发）')
+  assert.ok(
+    journal.getStepState('join').history.find((e) => e.to === 'dispatching').at < journal.getStepState('a').history.find((e) => e.to === 'failed').at,
+    'join 派发严格先于 a 失败（逆序现场）',
+  )
+  bus.feed(idleEv()) // poll join → done
+  const out = await settle(p)
+  assert.equal(out.status, 'failed', 'a 失败 → run failed')
+  assert.deepEqual([out.completed, out.failed, out.superseded, out.pending], [['fetch', 'b', 'join'], ['a'], [], []], '逆序：join 已派后在飞不取消，跑完 done')
+  ok('R2.1 any-succeeded 逆序变体：b-done 先派 join，a 后败不取消在飞 join（其余前驱继续跑）')
+}
+{
+  // claimed 悬挂窗守卫（advisor 指名，镜像旧 :406）：join 已 claimed（cap 闸门悬挂：手动闸门按
+  // 键扣住 x）而 dep 失败——不得把 claimed 步写成 superseded；闸门放行后照常派发跑完
+  // （any-succeeded：f1 done 即 join-ready，f2 后败不追认作废）。
+  let releaseX
+  const holdX = new Promise((resolve) => {
+    releaseX = resolve
+  })
+  const gate = { acquire: async (key) => (key === 'x' ? holdX.then(() => () => {}) : () => {}) }
+  const bus = makeEvents()
+  const { p, journal, driver } = rig({
+    runId: 'run-tr-guard',
+    steps: [step('f1'), step('f2'), { stepId: 'x', prompt: P('x'), deps: ['f1', 'f2'], trigger_rule: 'any-succeeded' }],
+    scenarios: [
+      sc('f1', [{ status: 'done', text: '1' }]),
+      sc('f2', [{ status: 'running' }, { status: 'running' }, { status: 'failed', errorPart: 'boom' }]),
+      sc('x', [{ status: 'done', text: 'X' }]),
+    ],
+    cap: gate,
+    now: manualClock(70_000),
+    events: bus.events,
+  })
+  await until(() => journal.getStepState('f1')?.state === 'running' && journal.getStepState('f2')?.state === 'running', 'f1、f2 在飞（闸门对非 x 键直放）')
+  bus.feed(idleEv()) // poll f1 → done；poll f2 → running
+  await until(() => journal.getStepState('f1')?.state === 'done', 'f1 done → x join-ready')
+  await tick()
+  await tick() // loop-top dispatchReady：x claimed 并卡在手动闸门（悬挂窗现场）
+  bus.feed(idleEv()) // poll f2 → running（script[1]）
+  await until(() => resultCalls(driver) >= 3, 'f2 第二轮轮询（x 全程未派）')
+  bus.feed(idleEv()) // poll f2 → failed → 重评 x：claimed 守卫跳过
+  await until(() => journal.getStepState('f2')?.state === 'failed', 'f2 失败落账')
+  assert.equal(journal.getStepState('x').state, 'declared', '悬挂窗：dep 失败不把 claimed 步写成 superseded')
+  assert.equal(createIds(driver).filter((p) => p === P('x')).length, 0, '悬挂窗内 x 未派（仍卡闸门）')
+  releaseX()
+  await until(() => journal.getStepState('x')?.state === 'running', '闸门放行 → x 照常派发')
+  bus.feed(idleEv()) // poll x → done
+  const out = await settle(p)
+  assert.deepEqual([out.completed, out.failed, out.superseded], [['f1', 'x'], ['f2'], []], '守卫放行后 x 跑完（f1 done 即 join-ready 不被 f2 后败追认作废）')
+  ok('R2.1 claimed 悬挂窗守卫：dep 失败不废 claimed 步，闸门放行后照常派发跑完')
+}
+{
+  // any-succeeded 耗尽场（R2.3 ③ producer 的 superseded 侧提前落地防悬挂；skipped 侧休眠至 R2.3）：
+  // 全 deps 终态且无 done → join 永不可达 → 作废收口。不废则 run 永不终局（settle 看门狗会炸出）。
+  const bus = makeEvents()
+  const { p, journal, driver } = rig({
+    runId: 'run-tr-exhaust',
+    steps: [step('f1'), step('f2'), { stepId: 'j', prompt: P('j'), deps: ['f1', 'f2'], trigger_rule: 'any-succeeded' }],
+    scenarios: [sc('f1', [{ status: 'failed', errorPart: 'x1' }]), sc('f2', [{ status: 'failed', errorPart: 'x2' }])],
+    now: manualClock(80_000),
+    events: bus.events,
+  })
+  await until(() => createIds(driver).length >= 2, 'f1、f2 派发')
+  bus.feed(idleEv()) // f1、f2 双双 failed
+  const out = await settle(p)
+  assert.equal(out.status, 'failed', '耗尽场收口 failed（不悬挂）')
+  assert.deepEqual([out.completed, out.failed, out.superseded, out.pending], [[], ['f1', 'f2'], ['j'], []], '全 deps 终态且无 done → j 作废收口')
+  assert.deepEqual(journal.getStepState('j').history.at(-1).payload, { reason: 'any-succeeded-exhausted', via: 'f1' }, '耗尽 payload 记判据（via=首个 failed 直接 dep）')
+  ok('R2.1 any-succeeded 耗尽场：全 deps failed 无 done → superseded 收口不悬挂')
+}
+{
+  // all-done 负向级联：全 deps failed 也 join-ready（无论成败）——清理/补偿载体照跑，run 级仍 failed。
+  const bus = makeEvents()
+  const { p, journal, driver } = rig({
+    runId: 'run-tr-alldone-neg',
+    steps: [step('f1'), step('f2'), { stepId: 'cleanup', prompt: P('cleanup'), deps: ['f1', 'f2'], trigger_rule: 'all-done' }],
+    scenarios: [sc('f1', [{ status: 'failed', errorPart: 'x1' }]), sc('f2', [{ status: 'failed', errorPart: 'x2' }]), sc('cleanup', [{ status: 'done', text: 'C' }])],
+    now: manualClock(85_000),
+    events: bus.events,
+  })
+  await until(() => createIds(driver).length >= 2, 'f1、f2 派发')
+  bus.feed(idleEv()) // f1、f2 failed → cleanup 全 deps 终态 join-ready
+  await until(() => createIds(driver).length >= 3, '全 deps 终态 → cleanup 派发')
+  bus.feed(idleEv()) // poll cleanup → done
+  const out = await settle(p)
+  assert.deepEqual([out.completed, out.failed, out.superseded, out.pending], [['cleanup'], ['f1', 'f2'], [], []], 'all-done：全 deps failed 仍 join，清理步跑完')
+  assert.equal(out.status, 'failed', '有失败步 → run failed（清理步成功不改 run 级判定）')
+  ok('R2.1 all-done 负向级联：全 deps failed 仍 join-ready，补偿载体跑完（run 仍 failed）')
+}
+
+// ---- 17. R2.3 skipped 终态（八态迁移 + skip 级联②/耗尽③ + A1 续跑种子；蓝图 §2 R2.3）----
+console.log('17. R2.3 skipped 终态与续跑闭合')
+{
+  // 真值表可测行落地（行 12/14/15/16/17 的 run_if 面随 R2.2 在 §18 落地；REJECT 行 18 归
+  // E1.2——矩阵边与负例已在 journal 测试钉死）。skipped dep 走 journal 种子面
+  // （declared→skipped 现为合法边）。种子 = 预写 journal 再续跑——同时就是 A1 修复的验收现场。
+  const seedSkipped = (journal, id) => {
+    assert.equal(journal.appendStepState(id, null, 'declared').ok, true, `种子 ${id} 播种`)
+    assert.equal(journal.appendStepState(id, 'declared', 'skipped', { reason: 'seed' }).ok, true, `种子 ${id} skipped（八态合法边）`)
+  }
+  // 真值表行 2 + A1 续跑闭合一：{done, skipped}→skipped②（级联）——journal 已有 s1=skipped、
+  // z(deps[s1,s2]) declared 的续跑现场；不播种则 z 永不 join（挂死）。预扫种子 → z skipped②，
+  // 零 driver；s2 照常跑完；skipped 链不算失败 → run completed。
+  {
+    const storage = memStorage()
+    const seedJournal = createJournal({ storage, runId: 'run-tr17-row2', now: manualClock(1_000) })
+    seedSkipped(seedJournal, 's1')
+    seedJournal.appendStepState('s2', null, 'declared')
+    seedJournal.appendStepState('z', null, 'declared')
+    const bus = makeEvents()
+    const { p, journal, driver, runEvents } = rig({
+      runId: 'run-tr17-row2',
+      storage,
+      steps: [step('s1'), step('s2'), { stepId: 'z', prompt: P('z'), deps: ['s1', 's2'] }],
+      scenarios: [sc('s2', [{ status: 'done', text: 'S2' }])],
+      now: manualClock(90_000),
+      events: bus.events,
+    })
+    await until(() => createIds(driver).length >= 1, 's2 派发（z/s1 永不派）')
+    bus.feed(idleEv())
+    const out = await settle(p)
+    assert.deepEqual(createIds(driver), [P('s2')], '只有 s2 派发（A1：z 由预扫种子收敛，零 driver）')
+    const zJ = journal.getStepState('z')
+    assert.deepEqual([zJ.state, zJ.attempts], ['skipped', 0], 'z skipped②（级联）未派')
+    assert.deepEqual(zJ.history.at(-1).payload, { reason: 'dep-skipped', via: 'cascade' }, 'skipped② payload 记级联')
+    assert.deepEqual(
+      runEvents.map((e) => [e.type, e.stepId ?? null]),
+      [['skipped', 'z'], ['dispatch', 's2'], ['step-done', 's2'], ['run-completed', null]],
+      'skipped 事件先于派发（预扫种子收敛）+ skipped 链不算失败 → run-completed',
+    )
+    assert.deepEqual([out.status, out.completed, out.skipped, out.failed, out.superseded, out.pending], ['completed', ['s2'], ['s1', 'z'], [], [], []], '真值表行2：{done,skipped}→skipped②；skipped 独立桶不入 pending')
+    ok('R2.3 行2+A1 续跑闭合：skipped dep 下游 z→skipped② 零 driver 收口 completed（skipped 桶/payload/事件三证）')
+  }
+  // 真值表行 3 + 递归：{skipped, skipped}→skipped②，且级联沿链递归（c1 skipped → c2 跟着
+  // skipped，c2 只依赖 c1）。全 skipped 现场零派发零失败收口。
+  {
+    const storage = memStorage()
+    const seedJournal = createJournal({ storage, runId: 'run-tr17-row3', now: manualClock(1_000) })
+    seedSkipped(seedJournal, 's1')
+    seedSkipped(seedJournal, 's2')
+    seedJournal.appendStepState('c1', null, 'declared')
+    seedJournal.appendStepState('c2', null, 'declared')
+    const bus = makeEvents()
+    const { p, journal, driver, runEvents } = rig({
+      runId: 'run-tr17-row3',
+      storage,
+      steps: [step('s1'), step('s2'), { stepId: 'c1', prompt: P('c1'), deps: ['s1', 's2'] }, { stepId: 'c2', prompt: P('c2'), deps: ['c1'] }],
+      scenarios: [],
+      now: manualClock(91_000),
+      events: bus.events,
+    })
+    const out = await settle(p)
+    assert.equal(createIds(driver).length, 0, '全 skipped 现场：零 driver 调用')
+    for (const id of ['s1', 's2', 'c1', 'c2']) {
+      assert.equal(journal.getStepState(id).state, 'skipped', `${id} skipped`)
+    }
+    const c1Payload = journal.getStepState('c1').history.at(-1).payload
+    const c2Payload = journal.getStepState('c2').history.at(-1).payload
+    assert.deepEqual([c1Payload, c2Payload], [{ reason: 'dep-skipped', via: 'cascade' }, { reason: 'dep-skipped', via: 'cascade' }], 'c2 由 c1 的 skipped 级联递归（同 payload）')
+    const skipEvents = runEvents.filter((e) => e.type === 'skipped')
+    assert.deepEqual(skipEvents.map((e) => [e.stepId, e.via]), [['c1', 'cascade'], ['c2', 'cascade']], 'skip 事件负载对称现例（via=cascade）')
+    assert.deepEqual([out.status, out.skipped, out.completed, out.pending], ['completed', ['s1', 's2', 'c1', 'c2'], [], []], '真值表行3：{skipped,skipped}→skipped②递归；全 skipped 收口 completed')
+    ok('R2.3 行3+递归：全 skipped 下游零派发收口 completed，级联沿链递归（事件 via=cascade）')
+  }
+  // 真值表行 5：all-succeeded {done, failed} 失败后落 → superseded（失败在场压过 join；与 R2.1
+  // 菱形的失败先落成对——两向顺序都钉死）。
+  {
+    const bus = makeEvents()
+    const { p, journal, driver, runEvents } = rig({
+      runId: 'run-tr17-row5',
+      steps: [step('x'), step('y'), { stepId: 'z', prompt: P('z'), deps: ['x', 'y'] }],
+      scenarios: [sc('x', [{ status: 'done', text: 'X' }]), sc('y', [{ status: 'running' }, { status: 'failed', errorPart: 'late' }])],
+      now: manualClock(92_000),
+      events: bus.events,
+    })
+    await until(() => createIds(driver).length >= 2, 'x、y 派发')
+    bus.feed(idleEv()) // poll x → done；poll y → running
+    await until(() => journal.getStepState('x')?.state === 'done', 'x done 先落')
+    bus.feed(idleEv()) // poll y → failed（失败后落）
+    await until(() => journal.getStepState('z')?.state === 'superseded', 'z 作废')
+    const out = await settle(p)
+    const zJ = journal.getStepState('z')
+    assert.deepEqual([zJ.state, zJ.attempts], ['superseded', 0], 'z 未派先废')
+    assert.deepEqual(zJ.history.at(-1).payload, { reason: 'dep-failed', via: 'y' }, '失败在场压过 done dep（via=失败根 y）')
+    assert.deepEqual([out.status, out.completed, out.failed, out.superseded, out.pending], ['failed', ['x'], ['y'], ['z'], []], '真值表行5：{done,failed} 失败后落 → superseded')
+    assert.ok(runEvents.some((e) => e.type === 'superseded' && e.stepId === 'z' && e.via === 'y'), 'superseded 事件 via=y')
+    ok('R2.3 行5：all-succeeded {done,failed} 失败后落 → z superseded via y（失败先落向由 R2.1 菱形钉死）')
+  }
+  // 真值表行 8：any-succeeded {done, skipped}→派——skipped dep 不挡 ≥1-done join（跑完且
+  // 零失败态：skipped 链不触发 failed 收口）。
+  {
+    const storage = memStorage()
+    const seedJournal = createJournal({ storage, runId: 'run-tr17-row8', now: manualClock(1_000) })
+    seedSkipped(seedJournal, 'y')
+    seedJournal.appendStepState('x', null, 'declared')
+    seedJournal.appendStepState('z', null, 'declared')
+    const bus = makeEvents()
+    const { p, journal, driver } = rig({
+      runId: 'run-tr17-row8',
+      storage,
+      steps: [step('x'), step('y'), { stepId: 'z', prompt: P('z'), deps: ['x', 'y'], trigger_rule: 'any-succeeded' }],
+      scenarios: [sc('x', [{ status: 'done', text: 'X' }]), sc('z', [{ status: 'done', text: 'Z' }])],
+      now: manualClock(93_000),
+      events: bus.events,
+    })
+    await until(() => createIds(driver).length >= 1, 'x 派发（z 等 ≥1 done）')
+    bus.feed(idleEv())
+    await until(() => createIds(driver).length >= 2, 'x done → z join-ready 派发')
+    bus.feed(idleEv())
+    const out = await settle(p)
+    assert.deepEqual(createIds(driver), [P('x'), P('z')], '真值表行8：{done,skipped}→派（skipped 不计入 any 的 done 判据也不阻断）')
+    assert.deepEqual([out.status, out.completed, out.skipped, out.failed, out.superseded], ['completed', ['x', 'z'], ['y'], [], []], 'z 跑完且 run completed（skipped 链零失败态）')
+    ok('R2.3 行8：any-succeeded {done,skipped}→派，skipped 链不触发 failed 收口')
+  }
+  // 真值表行 9：any-succeeded {skipped, skipped}→skipped③（耗尽·全 skipped 无失败在场；
+  // 事件 via=any-succeeded-exhausted）。
+  {
+    const storage = memStorage()
+    const seedJournal = createJournal({ storage, runId: 'run-tr17-row9', now: manualClock(1_000) })
+    seedSkipped(seedJournal, 's1')
+    seedSkipped(seedJournal, 's2')
+    seedJournal.appendStepState('z', null, 'declared')
+    const bus = makeEvents()
+    const { p, journal, driver, runEvents } = rig({
+      runId: 'run-tr17-row9',
+      storage,
+      steps: [step('s1'), step('s2'), { stepId: 'z', prompt: P('z'), deps: ['s1', 's2'], trigger_rule: 'any-succeeded' }],
+      scenarios: [],
+      now: manualClock(94_000),
+      events: bus.events,
+    })
+    const out = await settle(p)
+    assert.equal(createIds(driver).length, 0, '零 driver')
+    const zJ = journal.getStepState('z')
+    assert.deepEqual([zJ.state, zJ.attempts], ['skipped', 0], '真值表行9：{skipped,skipped}→skipped③')
+    assert.deepEqual(zJ.history.at(-1).payload, { reason: 'any-succeeded-exhausted', via: 'any-succeeded-exhausted' }, '耗尽③ payload 记判据')
+    const ev = runEvents.find((e) => e.type === 'skipped' && e.stepId === 'z')
+    assert.ok(ev && ev.via === 'any-succeeded-exhausted', `skipped 事件 via=any-succeeded-exhausted（得到 ${ev && ev.via}）`)
+    assert.deepEqual([out.status, out.skipped, out.failed], ['completed', ['s1', 's2', 'z'], []], '全 skipped → completed（耗尽跳过不触发 failed 收口）')
+    ok('R2.3 行9：any-succeeded 全-skipped 耗尽 → skipped③（via=any-succeeded-exhausted）')
+  }
+  // 真值表行 11：any-succeeded {superseded, done}→派——失败级联产物不计入 any 判据，
+  // ≥1 done 即 join（{done,failed}/{failed,done} 两向已由 R2.1 菱形+逆序钉死）。
+  {
+    const bus = makeEvents()
+    const { p, journal, driver } = rig({
+      runId: 'run-tr17-row11',
+      steps: [step('f'), step('x', ['f']), step('y'), { stepId: 'z', prompt: P('z'), deps: ['x', 'y'], trigger_rule: 'any-succeeded' }],
+      scenarios: [sc('f', [{ status: 'failed', errorPart: 'boom' }]), sc('y', [{ status: 'done', text: 'Y' }]), sc('z', [{ status: 'done', text: 'Z' }])],
+      now: manualClock(95_000),
+      events: bus.events,
+    })
+    await until(() => createIds(driver).length >= 2, 'f、y 派发')
+    bus.feed(idleEv()) // poll f → failed（x 级联 superseded）；poll y → done
+    await until(() => journal.getStepState('x')?.state === 'superseded', 'x 失败级联 superseded')
+    await until(() => createIds(driver).length >= 3, 'y done → z join-ready 派发（superseded 不阻断）')
+    bus.feed(idleEv())
+    const out = await settle(p)
+    assert.deepEqual(createIds(driver), [P('f'), P('y'), P('z')], 'x 永不派（级联作废）；z 派发')
+    assert.deepEqual([out.status, out.completed, out.failed, out.superseded], ['failed', ['y', 'z'], ['f'], ['x']], '真值表行11：{superseded,done}→派，z 跑完')
+    ok('R2.3 行11：any-succeeded {superseded,done}→派（失败级联不计入 join 判据）')
+  }
+  // 真值表行 13：all-done {skipped, superseded}→join-ready——零 done dep 也 join（补偿载体
+  // 语义的极限形；{done,failed}/{failed,failed} 两向已由 R2.1 菱形+负向级联钉死）。
+  {
+    const storage = memStorage()
+    const seedJournal = createJournal({ storage, runId: 'run-tr17-row13', now: manualClock(1_000) })
+    seedSkipped(seedJournal, 's1')
+    seedJournal.appendStepState('f', null, 'declared')
+    seedJournal.appendStepState('x', null, 'declared')
+    seedJournal.appendStepState('z', null, 'declared')
+    const bus = makeEvents()
+    const { p, journal, driver } = rig({
+      runId: 'run-tr17-row13',
+      storage,
+      steps: [step('s1'), step('f'), step('x', ['f']), { stepId: 'z', prompt: P('z'), deps: ['s1', 'x'], trigger_rule: 'all-done' }],
+      scenarios: [sc('f', [{ status: 'failed', errorPart: 'boom' }]), sc('z', [{ status: 'done', text: 'C' }])],
+      now: manualClock(96_000),
+      events: bus.events,
+    })
+    await until(() => createIds(driver).length >= 1, 'f 派发')
+    bus.feed(idleEv()) // poll f → failed → x superseded → z 全 deps 终态（skipped+superseded）join
+    await until(() => createIds(driver).length >= 2, 'z 于 skipped+superseded join-ready 派发')
+    bus.feed(idleEv())
+    const out = await settle(p)
+    assert.deepEqual(createIds(driver), [P('f'), P('z')], '真值表行13：all-done {skipped,superseded}→join-ready 派发')
+    assert.deepEqual([out.status, out.completed, out.failed, out.superseded, out.skipped], ['failed', ['z'], ['f'], ['x'], ['s1']], '清理步照跑（run 仍 failed）')
+    ok('R2.3 行13：all-done 零 done dep（skipped+superseded）也 join——补偿载体极限形')
+  }
+  // 续跑闭合二：全 skipped journal 重入——零派发、零级联动作、立即收口 completed。
+  {
+    const storage = memStorage()
+    const seedJournal = createJournal({ storage, runId: 'run-tr17-allskip', now: manualClock(1_000) })
+    seedSkipped(seedJournal, 's1')
+    seedSkipped(seedJournal, 'z')
+    const bus = makeEvents()
+    const { p, driver, runEvents } = rig({
+      runId: 'run-tr17-allskip',
+      storage,
+      steps: [step('s1'), { stepId: 'z', prompt: P('z'), deps: ['s1'] }],
+      scenarios: [],
+      now: manualClock(97_000),
+      events: bus.events,
+    })
+    const out = await settle(p)
+    assert.equal(createIds(driver).length, 0, '全 skipped journal 重入：零派发')
+    assert.deepEqual(runEvents.map((e) => e.type), ['run-completed'], '零步级事件（种子面无重评动作）')
+    assert.equal(out.status, 'completed', '重入立即收口 completed')
+    assert.deepEqual([out.completed, out.skipped, out.pending], [[], ['s1', 'z'], []], 'skipped 桶全量回流')
+    ok('R2.3 续跑闭合二：全 skipped journal 重入零派发收口 completed')
+  }
+}
+
+// ---- 18. R2.2 run_if 条件执行（真值表行 12/14/15/16/17；蓝图 §2 R2.2 + R2.3 验收清单）----
+console.log('18. R2.2 run_if 条件执行')
+{
+  // 编译门在 run() 边界：文法/资源/闭包不过 → TypeError 程序错误面（零 journal 写）。
+  {
+    const J = () => createJournal({ storage: memStorage(), runId: 'run-r22', now: manualClock() })
+    const D = () => createDriver('mock', { scenarios: [], now: manualClock() })
+    await assert.rejects(
+      run({ runId: 'run-r22', steps: [{ stepId: 'a', prompt: P('a'), deps: [], run_if: 'a:running' }] }, { journal: J(), driver: D() }),
+      TypeError,
+      'run() 对非法 run_if 同拒（编译错 = 程序错误面）',
+    )
+    await assert.rejects(
+      run({ runId: 'run-r22', steps: [{ stepId: 'a', prompt: P('a'), deps: [], run_if: 'ghost:done' }] }, { journal: J(), driver: D() }),
+      TypeError,
+      'run() 对未知引用同拒（闭包/存在性编译门）',
+    )
+    ok('R2.2 run() 边界：非法 run_if（文法/未知引用）→ TypeError，零派发')
+  }
+  // 真值表行 12：all-done {done,failed}+run_if "main:failed" → 清理步派（补偿门按态开）；
+  // 反向 run_if "main:done" → false → skipped via=run-if（join-ready 不派，条件说了算）。
+  {
+    const bus = makeEvents()
+    const { p, journal, driver, runEvents } = rig({
+      runId: 'run-r22-row12',
+      steps: [
+        step('a'),
+        step('main', ['a']),
+        { stepId: 'cleanup', prompt: P('cleanup'), deps: ['main'], trigger_rule: 'all-done', run_if: 'main:failed' },
+      ],
+      scenarios: [sc('a', [{ status: 'done', text: 'A' }]), sc('main', [{ status: 'failed', errorPart: 'boom' }]), sc('cleanup', [{ status: 'done', text: 'C' }])],
+      now: manualClock(100_000),
+      events: bus.events,
+    })
+    await until(() => createIds(driver).length >= 1, 'a 派发')
+    bus.feed(idleEv()) // poll a → done；loop-top 派 main
+    await until(() => createIds(driver).length >= 2, 'a done → main 派发')
+    bus.feed(idleEv()) // poll main → failed → cleanup join-ready + 前置满足 → true → 派
+    await until(() => createIds(driver).length >= 3, 'main failed → 清理步按 run_if 派发')
+    bus.feed(idleEv())
+    const out = await settle(p)
+    assert.deepEqual(createIds(driver), [P('a'), P('main'), P('cleanup')], '真值表行12：all-done {done,failed}+run_if "main:failed" → 清理步派')
+    assert.equal(out.steps.cleanup.state, 'done', '清理步跑完（补偿载体）')
+    assert.deepEqual([out.status, out.failed, out.completed, out.skipped], ['failed', ['main'], ['a', 'cleanup'], []], 'main 失败 + 清理步成功 → run failed')
+    assert.ok(runEvents.some((e) => e.type === 'dispatch' && e.stepId === 'cleanup'), 'cleanup 派发事件在案')
+    ok('R2.2 行12：all-done 补偿门 run_if "main:failed" 开 → 清理步派发跑完')
+  }
+  {
+    const bus = makeEvents()
+    const { p, journal, driver, runEvents } = rig({
+      runId: 'run-r22-row12n',
+      steps: [
+        step('a'),
+        step('main', ['a']),
+        { stepId: 'cleanup', prompt: P('cleanup'), deps: ['main'], trigger_rule: 'all-done', run_if: 'main:done' },
+      ],
+      scenarios: [sc('a', [{ status: 'done', text: 'A' }]), sc('main', [{ status: 'failed', errorPart: 'boom' }])],
+      now: manualClock(101_000),
+      events: bus.events,
+    })
+    await until(() => createIds(driver).length >= 1, 'a 派发')
+    bus.feed(idleEv()) // poll a → done；loop-top 派 main
+    await until(() => createIds(driver).length >= 2, 'a done → main 派发')
+    bus.feed(idleEv()) // poll main → failed → cleanup join-ready 但 run_if false → skipped via=run-if
+    const out = await settle(p)
+    const cJ = journal.getStepState('cleanup')
+    assert.deepEqual([cJ.state, cJ.attempts], ['skipped', 0], 'join-ready 但 run_if "main:done"=false → skipped（不派）')
+    assert.deepEqual(cJ.history.at(-1).payload, { reason: 'run-if-false', via: 'run-if' }, 'run-if skip payload 记判据')
+    const ev = runEvents.find((e) => e.type === 'skipped' && e.stepId === 'cleanup')
+    assert.ok(ev && ev.via === 'run-if', `skipped 事件 via=run-if（得到 ${ev && ev.via}）`)
+    assert.equal(createIds(driver).filter((c) => c === P('cleanup')).length, 0, '清理步零 create')
+    ok('R2.2 行12 反向：all-done join-ready 但 run_if false → skipped via=run-if（零派发）')
+  }
+  // 真值表行 14：all-done {skipped,superseded} join-ready 后按 run_if 走——x:superseded（真）→
+  // 派；x:skipped（假，x 实为 superseded）→ skipped。种子 s1 提供跳过支。
+  {
+    const buildRow14 = (runIfExpr, runId) => {
+      const storage = memStorage()
+      const seedJournal = createJournal({ storage, runId, now: manualClock(1_000) })
+      seedJournal.appendStepState('s1', null, 'declared')
+      seedJournal.appendStepState('s1', 'declared', 'skipped', { reason: 'seed' })
+      seedJournal.appendStepState('f', null, 'declared')
+      seedJournal.appendStepState('x', null, 'declared')
+      seedJournal.appendStepState('z', null, 'declared')
+      const bus = makeEvents()
+      const r = rig({
+        runId,
+        storage,
+        steps: [step('s1'), step('f'), step('x', ['f']), { stepId: 'z', prompt: P('z'), deps: ['s1', 'x'], trigger_rule: 'all-done', run_if: runIfExpr }],
+        scenarios: [sc('f', [{ status: 'failed', errorPart: 'boom' }]), sc('z', [{ status: 'done', text: 'Z' }])],
+        now: manualClock(102_000),
+        events: bus.events,
+      })
+      return { ...r, bus }
+    }
+    {
+      const { p, journal, driver, bus } = buildRow14('x:superseded', 'run-r22-row14t')
+      await until(() => createIds(driver).length >= 1, 'f 派发')
+      bus.feed(idleEv()) // f failed → x superseded → z join-ready（skipped+superseded）+ run_if x:superseded 真 → 派
+      await until(() => createIds(driver).length >= 2, 'run_if 真 → z 派发')
+      bus.feed(idleEv())
+      const out = await settle(p)
+      assert.deepEqual(createIds(driver), [P('f'), P('z')], '行14 真向：run_if "x:superseded" 真 → 派发')
+      assert.equal(out.steps.z.state, 'done', 'z 跑完')
+      ok('R2.2 行14 真向：all-done {skipped,superseded} join-ready + run_if 真 → 派发')
+    }
+    {
+      const { p, journal, driver, runEvents, bus } = buildRow14('x:skipped', 'run-r22-row14f')
+      await until(() => createIds(driver).length >= 1, 'f 派发')
+      bus.feed(idleEv()) // f failed → x superseded → z join-ready 但 run_if "x:skipped" 假 → skipped
+      const out = await settle(p)
+      const zJ = journal.getStepState('z')
+      assert.equal(zJ.state, 'skipped', '行14 假向：join-ready 但 run_if 假 → skipped（via=run-if）')
+      assert.deepEqual(zJ.history.at(-1).payload, { reason: 'run-if-false', via: 'run-if' }, 'payload via=run-if')
+      assert.ok(runEvents.some((e) => e.type === 'skipped' && e.stepId === 'z' && e.via === 'run-if'), 'skipped 事件 via=run-if')
+      assert.equal(out.steps.z.state, 'skipped', 'z 终态 skipped')
+      ok('R2.2 行14 假向：join-ready + run_if 假 → skipped via=run-if（按 run_if skip）')
+    }
+  }
+  // 真值表行 15：run_if 决定性为假（x:skipped 而 x done）→ skipped+级联——下游 all-succeeded
+  // 的 w 被 skip 级联② 收敛（via=cascade），skipped 链不算失败 → run completed。
+  {
+    const bus = makeEvents()
+    const { p, journal, driver, runEvents } = rig({
+      runId: 'run-r22-row15',
+      steps: [
+        step('x'),
+        { stepId: 'z', prompt: P('z'), deps: ['x'], trigger_rule: 'any-succeeded', run_if: 'x:skipped' },
+        { stepId: 'w', prompt: P('w'), deps: ['z'] },
+      ],
+      scenarios: [sc('x', [{ status: 'done', text: 'X' }])],
+      now: manualClock(103_000),
+      events: bus.events,
+    })
+    await until(() => createIds(driver).length >= 1, 'x 派发')
+    bus.feed(idleEv()) // x done → z join-ready + 前置满足 → "x:skipped" 假 → skipped；w 随级联 skipped
+    const out = await settle(p)
+    const zJ = journal.getStepState('z')
+    assert.deepEqual([zJ.state, zJ.attempts], ['skipped', 0], '行15：run_if 假 → z skipped')
+    assert.deepEqual(zJ.history.at(-1).payload, { reason: 'run-if-false', via: 'run-if' }, 'run_if skip payload（与级联②的 dep-skipped 可辨）')
+    assert.equal(journal.getStepState('w').state, 'skipped', '级联：w（all-succeeded deps[z]）→ skipped②')
+    assert.deepEqual(journal.getStepState('w').history.at(-1).payload, { reason: 'dep-skipped', via: 'cascade' }, 'w 的 payload 是级联②（dep-skipped/cascade）')
+    const evs = runEvents.filter((e) => e.type === 'skipped').map((e) => [e.stepId, e.via])
+    assert.deepEqual(evs, [['z', 'run-if'], ['w', 'cascade']], '事件面：run-if 先、cascade 后（via 标签分族）')
+    assert.deepEqual([out.status, out.completed, out.skipped, out.failed], ['completed', ['x'], ['z', 'w'], []], 'skipped 链不算失败 → run completed')
+    ok('R2.2 行15：run_if 决定性为假 → skipped via=run-if + 下游级联 skipped②（run 仍 completed）')
+  }
+  // 真值表行 16：引用非终态 → 停 declared 重查收敛——join-ready（y done）但 x 在飞：
+  // 不派发也**不 skip**（延迟求值不是 false）；x done 后 loop-top 重查 → 派发收敛。
+  {
+    const bus = makeEvents()
+    const { p, journal, driver } = rig({
+      runId: 'run-r22-row16',
+      steps: [
+        step('x'),
+        step('y'),
+        { stepId: 'z', prompt: P('z'), deps: ['x', 'y'], trigger_rule: 'any-succeeded', run_if: 'x:done' },
+      ],
+      scenarios: [sc('x', [{ status: 'running' }, { status: 'done', text: 'X' }]), sc('y', [{ status: 'done', text: 'Y' }]), sc('z', [{ status: 'done', text: 'Z' }])],
+      now: manualClock(104_000),
+      events: bus.events,
+    })
+    await until(() => createIds(driver).length >= 2, 'x、y 派发')
+    bus.feed(idleEv()) // poll x → running；poll y → done → z join-ready 但 run_if 引用非终态 → wait
+    await until(() => journal.getStepState('y')?.state === 'done', 'y done（z join-ready）')
+    await tick()
+    await tick() // loop-top dispatchReady 已跑过本轮：z 停 declared
+    assert.equal(journal.getStepState('z').state, 'declared', '行16：join-ready 但引用非终态 → 停 declared（不派发）')
+    assert.equal(journal.getStepState('z').history.length, 1, '不 skip（延迟求值 ≠ false——无终态写入）')
+    assert.equal(createIds(driver).filter((c) => c === P('z')).length, 0, '零派发')
+    bus.feed(idleEv()) // sweep/事件驱动下轮重查：x done
+    await until(() => createIds(driver).length >= 3, 'x done（终态）→ 重查收敛 → z 派发')
+    bus.feed(idleEv())
+    const out = await settle(p)
+    assert.equal(out.steps.z.state, 'done', '重查收敛：run_if "x:done" 真 → z 跑完')
+    assert.deepEqual([out.completed, out.failed, out.skipped], [['x', 'y', 'z'], [], []], '全链 completed')
+    ok('R2.2 行16：非终态引用 → 停 declared 延迟求值（不派不跳），终态后 loop-top 重查收敛派发')
+  }
+  // 真值表行 17：bare ≡ 到达终态且未被跳过（终态前提下）——x done → bare 真 → 派；
+  // x skipped → bare 假 → skipped via=run-if。载体用 all-done（跳过 dep 不触发级联②/耗尽③，
+  // 让 run_if 有机会求值——bare 语义与 skip 级联的正交性边界）。
+  {
+    const bus = makeEvents()
+    const { p, journal, driver } = rig({
+      runId: 'run-r22-row17',
+      steps: [
+        step('x'),
+        { stepId: 'j', prompt: P('j'), deps: ['x'], trigger_rule: 'all-done', run_if: 'x' },
+      ],
+      scenarios: [sc('x', [{ status: 'done', text: 'X' }]), sc('j', [{ status: 'done', text: 'J' }])],
+      now: manualClock(105_000),
+      events: bus.events,
+    })
+    await until(() => createIds(driver).length >= 1, 'x 派发')
+    bus.feed(idleEv()) // x done → j join-ready + 前置满足 → bare x（done）真 → 派
+    await until(() => createIds(driver).length >= 2, 'bare 真 → j 派发')
+    bus.feed(idleEv())
+    const out = await settle(p)
+    assert.deepEqual(createIds(driver), [P('x'), P('j')], '行17 真向：bare x（done）→ 派发')
+    assert.equal(out.steps.j.state, 'done', 'j 跑完')
+    ok('R2.2 行17 真向：bare 操作数 = 终态非跳过 → done 即真')
+  }
+  {
+    const storage = memStorage()
+    const seedJournal = createJournal({ storage, runId: 'run-r22-row17f', now: manualClock(1_000) })
+    seedJournal.appendStepState('x', null, 'declared')
+    seedJournal.appendStepState('x', 'declared', 'skipped', { reason: 'seed' })
+    seedJournal.appendStepState('j', null, 'declared')
+    const bus = makeEvents()
+    const { p, journal, driver, runEvents } = rig({
+      runId: 'run-r22-row17f',
+      storage,
+      steps: [step('x'), { stepId: 'j', prompt: P('j'), deps: ['x'], trigger_rule: 'all-done', run_if: 'x' }],
+      scenarios: [],
+      now: manualClock(106_000),
+      events: bus.events,
+    })
+    const out = await settle(p)
+    const jJ = journal.getStepState('j')
+    assert.deepEqual([jJ.state, jJ.history.length], ['skipped', 2], '行17 假向：bare x（skipped）→ 假 → skipped（声明+跳过两条历史）')
+    assert.deepEqual(jJ.history.at(-1).payload, { reason: 'run-if-false', via: 'run-if' }, '假向走 run_if 判（非级联②/耗尽③——all-done 载体在重评队列不收敛）')
+    const ev = runEvents.find((e) => e.type === 'skipped' && e.stepId === 'j')
+    assert.ok(ev && ev.via === 'run-if', `skipped 事件 via=run-if（得到 ${ev && ev.via}）`)
+    assert.deepEqual([out.status, out.skipped], ['completed', ['x', 'j']], 'skipped 链收口 completed')
+    ok('R2.2 行17 假向：bare 操作数遇 skipped = 假（≡ !x:skipped）→ skipped via=run-if')
+  }
+}
+
+// ---- 19. R2.4 补偿清理步验收件（all-done+run_if 精化模式，无新机制；蓝图 §2 R2.4）----
+console.log('19. R2.4 补偿清理步模式化验收')
+{
+  // 模式化形态：{ deps:["main"], trigger_rule:"all-done", run_if:"main:failed" }——门按上游态开合。
+  // 一条 run 同时跑两条主链：失败链（main failed → cleanup 门开照跑）与成功链（main2 done →
+  // cleanup2 门关跳过）——补偿门的双臂在一次 run 里对照验收。
+  {
+    const bus = makeEvents()
+    const { p, journal, driver, runEvents } = rig({
+      runId: 'run-r24-arms',
+      steps: [
+        step('fetch'),
+        step('main', ['fetch']),
+        { stepId: 'cleanup', prompt: P('cleanup'), deps: ['main'], trigger_rule: 'all-done', run_if: 'main:failed' },
+        step('fetch2'),
+        step('main2', ['fetch2']),
+        { stepId: 'cleanup2', prompt: P('cleanup2'), deps: ['main2'], trigger_rule: 'all-done', run_if: 'main2:failed' },
+      ],
+      scenarios: [
+        sc('fetch', [{ status: 'done', text: 'F' }]),
+        sc('main', [{ status: 'failed', errorPart: '主链失败' }]),
+        sc('cleanup', [{ status: 'done', text: '已清理' }]),
+        sc('fetch2', [{ status: 'done', text: 'F2' }]),
+        sc('main2', [{ status: 'done', text: 'M2' }]),
+      ],
+      now: manualClock(110_000),
+      events: bus.events,
+    })
+    await until(() => createIds(driver).length >= 2, 'fetch、fetch2 派发')
+    bus.feed(idleEv()) // 双 fetch done → main、main2 派发
+    await until(() => createIds(driver).length >= 4, 'main、main2 派发')
+    bus.feed(idleEv()) // main failed（门开）；main2 done（门关）→ cleanup 派、cleanup2 skip
+    await until(() => createIds(driver).length >= 5, 'main failed → cleanup 门开照跑')
+    bus.feed(idleEv()) // poll cleanup → done
+    const out = await settle(p)
+    assert.deepEqual(createIds(driver), [P('fetch'), P('fetch2'), P('main'), P('main2'), P('cleanup')], 'cleanup 门开派发；cleanup2 门关零派发')
+    assert.equal(out.steps.cleanup.state, 'done', '主链失败 → 清理步照跑收尾')
+    assert.equal(out.steps.cleanup.text, '已清理', '清理步产出在案')
+    assert.equal(journal.getStepState('cleanup2').state, 'skipped', '主链成功 → 门关 skip')
+    assert.deepEqual(journal.getStepState('cleanup2').history.at(-1).payload, { reason: 'run-if-false', via: 'run-if' }, '门关走 run_if 判（非级联）')
+    assert.deepEqual([out.status, out.failed, out.skipped], ['failed', ['main'], ['cleanup2']], '清理步成功不改 run 级判定（failed 随主链失败如实）')
+    assert.ok(runEvents.some((e) => e.type === 'dispatch' && e.stepId === 'cleanup'), 'cleanup 派发事件在案')
+    ok('R2.4 主链失败+清理步照跑（双臂对照）：失败链门开照跑、成功链门关跳过、run 级判定不被清理步改写')
+  }
+  // 清理步自身失败如实按普通 terminalFailure：main failed(1) + tail failed(2) → 熔断未触、
+  // cleanup 照派；cleanup failed(3) → 第 3 连败触发熔断 → run blocked(consecutive-failures)，
+  // lastStep=cleanup——清理步的失败与任何步同轨计数，无特殊豁免。
+  {
+    const bus = makeEvents()
+    const { p, journal, driver, runEvents, storage } = rig({
+      runId: 'run-r24-breaker',
+      steps: [
+        step('main'),
+        step('tail'),
+        { stepId: 'cleanup', prompt: P('cleanup'), deps: ['main'], trigger_rule: 'all-done', run_if: 'main:failed' },
+      ],
+      scenarios: [sc('main', [{ status: 'failed', errorPart: 'm' }]), sc('tail', [{ status: 'failed', errorPart: 't' }]), sc('cleanup', [{ status: 'failed', errorPart: '清理也失败' }])],
+      now: manualClock(111_000),
+      events: bus.events,
+    })
+    await until(() => createIds(driver).length >= 2, 'main、tail 派发（清理步等 main 终态）')
+    bus.feed(idleEv()) // main failed(1) + tail failed(2)——熔断未触（上限 3），cleanup 照派（all-done+门开）
+    await until(() => createIds(driver).length >= 3, '连败 2 未触熔断 → 清理步照派（补偿门只看态不看连败计数）')
+    bus.feed(idleEv()) // poll cleanup → failed(3) → 熔断
+    const out = await settle(p)
+    assert.equal(out.status, 'blocked', '清理步自身失败第 3 连败 → 熔断 → run blocked（如实）')
+    assert.equal(out.reason, 'consecutive-failures', '熔断原因如实')
+    assert.deepEqual(out.blocked, { trigger: 'consecutive-failures', failures: 3, lastStep: 'cleanup' }, `熔断记档：lastStep=cleanup（清理步的失败如实计入）——${JSON.stringify(out.blocked)}`)
+    assert.ok(out.failed.includes('cleanup'), 'cleanup 落 failed 桶（普通 terminalFailure 同轨）')
+    assert.ok(runEvents.some((e) => e.type === 'step-failed' && e.stepId === 'cleanup'), '清理步失败走普通 step-failed 事件（无特殊类型）')
+    assert.ok(journalEventTypes(storage).includes('run-blocked'), 'journal 记 run-blocked 审计')
+    ok('R2.4 清理步自身失败如实：普通 terminalFailure 同轨计数，第 3 连败熔断 → run blocked（lastStep=cleanup）')
+  }
+  // REJECT 现场占位：REJECT 语义在 B 批（E1.2），此处以 **failed 上游等价构造**——E1.2 落地后
+  // blocked→failed（迁移矩阵已备边，journal 测试钉死）产出同一 failed 终态，本模式的门
+  // （run_if "q:failed"）与载体（all-done）不变。双载体对照同一失败上游：audit（q:failed 真）
+  // 照跑、report（q:superseded 假）跳过——多清理步按各自态标签门开合。
+  {
+    const bus = makeEvents()
+    const { p, journal, driver } = rig({
+      runId: 'run-r24-reject-placeholder',
+      steps: [
+        step('q'),
+        { stepId: 'audit', prompt: P('audit'), deps: ['q'], trigger_rule: 'all-done', run_if: 'q:failed' },
+        { stepId: 'report', prompt: P('report'), deps: ['q'], trigger_rule: 'all-done', run_if: 'q:superseded' },
+      ],
+      scenarios: [sc('q', [{ status: 'failed', errorPart: 'REJECT 等价：上游以 failed 终态落账' }]), sc('audit', [{ status: 'done', text: '失败已审计' }])],
+      now: manualClock(112_000),
+      events: bus.events,
+    })
+    await until(() => createIds(driver).length >= 1, 'q 派发')
+    bus.feed(idleEv()) // q failed → audit 门开派发；report 门关 skip
+    await until(() => createIds(driver).length >= 2, 'q failed → audit（q:failed 门开）派发')
+    bus.feed(idleEv())
+    const out = await settle(p)
+    assert.deepEqual(createIds(driver), [P('q'), P('audit')], 'audit 照跑；report 零派发')
+    assert.equal(out.steps.audit.state, 'done', 'q:failed 载体照跑（REJECT 等价现场的清理步）')
+    assert.equal(journal.getStepState('report').state, 'skipped', 'q:superseded 载体门关 skipped')
+    assert.deepEqual([out.status, out.failed, out.completed, out.skipped], ['failed', ['q'], ['audit'], ['report']], '失败上游的多载体按各自 run_if 开合')
+    ok('R2.4 REJECT 现场占位：failed 上游等价构造（B 批 blocked→failed 落地后同模式直用），多载体按态标签门开合')
+  }
+}
+
+// ---- 20. E1.1 escalation 答复 schema 验证 + invalid 上限（蓝图 §2 E1.1；critic A3/A4/A11）----
+console.log('20. E1.1 答复 schema 验证 + invalid 上限')
+{
+  const QUESTION = '目标机装 2.x 还是 3.x？'
+  const qStep = (extra = {}) => ({ stepId: 'q', prompt: P('q'), deps: [], ...extra })
+  const questionResult = [{ status: 'done', text: JSON.stringify({ question: QUESTION }) }]
+  const eventsOf = (storage) => (JSON.parse(storage.read()).events)
+  const invalidEventsOf = (storage, stepId = 'q') =>
+    eventsOf(storage).filter((e) => e.type === 'escalation-invalid' && e.payload?.stepId === stepId)
+
+  // 纯函数面（上限入 DECLARATION_DEFAULTS 同处 + REJECT 占位常量 + 事件流推导矩阵）
+  assert.equal(DECLARATION_DEFAULTS.escalationInvalidLimit, 3, 'invalid 重答上限 3 入 DECLARATION_DEFAULTS（蓝图 §2 E1.1 同处）')
+  assert.equal(ESCALATION_REJECT_KEYWORD, 'REJECT', 'E1.2 占位常量已落 escalation.js（保留字语义 E1.2 接入）')
+  const inv = (stepId, at) => ({ type: 'escalation-invalid', at, payload: { stepId, path: '答复', category: 'type-mismatch' } })
+  const ansEv = (stepId, at) => ({ type: 'escalation-answered', at, payload: { stepId, answer: 'x', operator: null, source: 'unknown' } })
+  assert.equal(escalationInvalidCount([], 'q'), 0, '空事件流 → 0')
+  assert.equal(escalationInvalidCount([inv('q', 1), inv('q', 2)], 'q'), 2, '两条 invalid → 2')
+  assert.equal(escalationInvalidCount([inv('q', 1), ansEv('q', 2), inv('q', 3)], 'q'), 1, '最近一次 answered 起计数——成功答复即清零')
+  assert.equal(escalationInvalidCount([inv('q', 1), ansEv('p', 2), inv('q', 3)], 'q'), 2, '跨步 answered 不清零（逐 stepId 归账）')
+  assert.equal(escalationInvalidCount([inv('p', 1), inv('q', 2)], 'q'), 1, '别步 invalid 不计入')
+  assert.equal(escalationInvalidCount([ansEv('q', 1), inv('q', 2)], 'q'), 1, '无 invalid 历史 = 全量（答复线前无账）')
+  assert.equal(escalationInvalidCount([{ type: 'escalation-invalid' }, inv('q', 2)], 'q'), 1, 'payload 缺 stepId 的事件不归属任何步（防御）')
+  assert.equal(escalationInvalidCount('垃圾', 'q'), 0, '非数组入参 → 0（纯函数不抛）')
+  ok('纯函数面：escalationInvalidCount 事件流推导七态 + 上限常量 3 + REJECT 占位常量')
+
+  // ① 合法过：合法 JSON 过 answer_schema → escalation-answered + 挂起档删除 + 重派一条龙（旧序不变）
+  {
+    const bus = makeEvents()
+    const ANSWER = JSON.stringify({ choice: '2.x' })
+    const RESUME = escalationPrompt(P('q'), QUESTION, ANSWER)
+    let armed = false
+    const { p, journal, driver, storage } = rig({
+      runId: 'run-e11-valid',
+      steps: [qStep({ answer_schema: { type: 'object', properties: { choice: { type: 'string' } }, required: ['choice'], additionalProperties: false } }), step('d', ['q'])],
+      scenarios: [sc('q', questionResult), { name: 'q-resume', match: { prompt: RESUME }, result: [{ status: 'done', text: '已按答复完成' }] }, sc('d', [{ status: 'done', text: 'D' }])],
+      events: bus.events,
+      escalation: { answerFor: () => (armed ? ANSWER : null) },
+    })
+    await until(() => createIds(driver).length >= 1, 'q 初派')
+    bus.feed(idleEv()) // poll → 问句产出 → 挂起
+    await until(() => journal.getStepState('q')?.state === 'blocked', '问句挂起')
+    armed = true
+    bus.feed(idleEv()) // 唤醒 → resumeEscalations 拉到合法答复并重派
+    await until(() => createIds(driver).includes(RESUME), '答复后按恢复 prompt 重派')
+    bus.feed(idleEv()) // poll → 重派产出 done
+    await until(() => createIds(driver).includes(P('d')), 'q done → 下游 d 才派发')
+    bus.feed(idleEv()) // poll → d done
+    const out = await settle(p)
+    const types = journalEventTypes(storage)
+    assert.ok(types.includes('escalation-answered'), '合法答复落 escalation-answered 台账')
+    assert.ok(!types.includes('escalation-invalid'), '合法答复零 escalation-invalid')
+    assert.equal(types.filter((t) => t === 'escalated').length, 1, 'escalated 恰一笔（被 answered 配对销账）')
+    const answered = eventsOf(storage).find((e) => e.type === 'escalation-answered')
+    assert.deepEqual(
+      { answer: answered.payload.answer, operator: answered.payload.operator, source: answered.payload.source, question: answered.payload.question },
+      { answer: ANSWER, operator: null, source: 'unknown', question: QUESTION },
+      'escalation-answered payload 形状逐位不变（answer/operator/source/question）',
+    )
+    assert.deepEqual(createIds(driver), [P('q'), RESUME, P('d')], '重派 prompt = escalationPrompt 组装（先校验后销账再重派的顺序证据），下游 d 照派')
+    assert.deepEqual([out.status, out.completed], ['completed', ['q', 'd']], '合法过 → run completed')
+    ok('E1.1 合法过：answer_schema 通过 → answered/销档/重派一条龙（payload 形状逐位不变）')
+  }
+
+  // ② 非法三态 + ③ 换新答复第三次耗尽 + invalid 现场 salvage 六码 2 非 3：
+  // 三种新答复逐轮记账（not-json → type-mismatch → unknown-field），第三次耗尽 → failed。
+  {
+    const bus = makeEvents()
+    const schema = { type: 'object', properties: { choice: { type: 'string' } }, required: ['choice'], additionalProperties: false }
+    const BAD = ['装 2.x，别问了（非 JSON）', JSON.stringify('2.x'), JSON.stringify({ choice: '2.x', why: '旧版本兼容' })]
+    let round = -1
+    const { p, journal, driver, storage, runEvents } = rig({
+      runId: 'run-e11-invalid',
+      steps: [qStep({ answer_schema: schema })],
+      scenarios: [sc('q', questionResult)],
+      events: bus.events,
+      escalation: { answerFor: () => (round < BAD.length ? BAD[++round] : null) },
+    })
+    await until(() => createIds(driver).length >= 1, 'q 初派')
+    bus.feed(idleEv()) // poll → 问句挂起
+    await until(() => journal.getStepState('q')?.state === 'blocked', '问句挂起')
+    // 第一轮 invalid 后的活体快照：escalated 未配对 → salvage 六码 2 非 3（验收行原文）
+    await until(() => invalidEventsOf(storage).length >= 1, '第 1 条 escalation-invalid 落账')
+    assert.equal(journal.getStepState('q').state, 'blocked', '不过校验：步留在 blocked')
+    const mid = validateJournalRecord(JSON.parse(storage.read()))
+    assert.notEqual(mid, null, '活体快照是合法 record')
+    assert.equal(runStatusCode(mid), 2, 'invalid 现场（escalated 未配对）→ salvage 六码 2 非 3')
+    await until(() => journalEventTypes(storage).includes('escalation-invalid-exhausted'), '第三次新答复耗尽')
+    const out = await settle(p)
+    const invalids = invalidEventsOf(storage)
+    assert.deepEqual(
+      invalids.map((e) => ({ path: e.payload.path, category: e.payload.category })),
+      [
+        { path: null, category: 'not-json' },
+        { path: '答复', category: 'type-mismatch' },
+        { path: '答复', category: 'unknown-field' },
+      ],
+      `非法三态逐轮记账且只记截断摘要——${JSON.stringify(invalids.map((e) => e.payload))}`,
+    )
+    assert.ok(!journalEventTypes(storage).includes('escalation-answered'), '全程零 escalation-answered（不销账——六码不漂移的机制面）')
+    assert.deepEqual(createIds(driver), [P('q')], '不过校验永不重派（一条 create——重答通道存活）')
+    const failedAt = journal.getStepState('q').history.at(-1)
+    assert.deepEqual(
+      { from: failedAt.from, to: failedAt.to, reason: failedAt.payload?.reason, attempt: failedAt.payload?.attempt, invalidCount: failedAt.payload?.invalidCount, limit: failedAt.payload?.limit },
+      { from: 'blocked', to: 'failed', reason: 'escalation-invalid-exhausted', attempt: 1, invalidCount: 3, limit: 3 },
+      '耗尽 → blocked→failed（E1 专用边）stamp escalation-invalid-exhausted（attempt/invalidCount/limit 在案）',
+    )
+    assert.deepEqual([out.status, out.failed], ['failed', ['q']], '单步耗尽 = 1 次连败（未达 3）→ run failed 非熔断')
+    assert.ok(runEvents.some((e) => e.type === 'step-failed' && e.stepId === 'q'), '耗尽走 terminalFailure 既有 step-failed 广播')
+    assert.equal(runStatusCode(validateJournalRecord(JSON.parse(storage.read()))), 1, '耗尽终局 salvage 六码 1（exhausted 事件销挂起档——死 run 不再读 2）')
+    ok('E1.1 非法三态（not-json/type-mismatch/unknown-field）+ 换新答复第三次耗尽 failed + 活体六码 2 非 3')
+  }
+
+  // ④ payload 截断（A11）：首错路径 ≤4 段每段 ≤32 字符——长路径截段、长键名截断、未知键零回显，
+  // 答复原文永不进 journal。三轮共用一份 schema（深嵌 lv1..lv5 + 长属性键），逐轮命中不同首错。
+  {
+    const bus = makeEvents()
+    const LONG_KEY = 'k'.repeat(40)
+    const UNKNOWN_KEY = 'z'.repeat(60)
+    const schema = {
+      type: 'object', additionalProperties: false,
+      properties: {
+        choice: { type: 'string' },
+        [LONG_KEY]: { type: 'string' },
+        lv1: { type: 'object', additionalProperties: false, required: ['lv2'], properties: { lv2: { type: 'object', additionalProperties: false, required: ['lv3'], properties: { lv3: { type: 'object', additionalProperties: false, required: ['lv4'], properties: { lv4: { type: 'object', additionalProperties: false, required: ['lv5'], properties: { lv5: { type: 'string' } } } } } } } } },
+      },
+    }
+    const BAD = [
+      JSON.stringify({ lv1: { lv2: { lv3: { lv4: { lv5: 5 } } } } }), // 首错路径 6 段 → 截 4 段
+      JSON.stringify({ [LONG_KEY]: 5 }), // 路径段 40 字符 → 截 32
+      JSON.stringify({ [UNKNOWN_KEY]: 1 }), // 未知字段：键在错误消息里——payload 零回显
+    ]
+    let round = -1
+    const { p, driver, storage } = rig({
+      runId: 'run-e11-trunc',
+      steps: [qStep({ answer_schema: schema })],
+      scenarios: [sc('q', questionResult)],
+      events: bus.events,
+      escalation: { answerFor: () => (round < BAD.length ? BAD[++round] : null) },
+    })
+    await until(() => createIds(driver).length >= 1, 'q 初派')
+    bus.feed(idleEv()) // poll → 问句挂起（此后各轮走 200ms sweep 重拉）
+    await until(() => journalEventTypes(storage).includes('escalation-invalid-exhausted'), '三轮耗尽')
+    await settle(p)
+    const payloads = invalidEventsOf(storage).map((e) => e.payload)
+    assert.equal(payloads[0].path, '答复.lv1.lv2.lv3', '首错路径 6 段（答复.lv1..lv5）→ 截 4 段（类别照带）')
+    assert.equal(payloads[0].category, 'type-mismatch', '深层类型错类别 = type-mismatch')
+    assert.equal(payloads[1].path, `答复.${'k'.repeat(32)}`, '路径段 40 字符 → 截 32 字符')
+    assert.deepEqual(payloads[2], { stepId: 'q', path: '答复', category: 'unknown-field' }, '未知字段只落对象路径 + 类别——长键名零回显')
+    const raw = storage.read()
+    assert.ok(!raw.includes('k'.repeat(33)), 'journal 盘上文本无 33 连 k（长键名截断证据）')
+    assert.ok(!raw.includes('z'.repeat(10)), 'journal 盘上文本无未知长键原文（不复述值/键名）')
+    assert.ok(!raw.includes('"lv5":5') && !raw.includes(`"${LONG_KEY}":5`), '答复原文不整段落盘（journal 只吃首错路径+类别）')
+    assert.deepEqual(createIds(driver), [P('q')], '全程零重派')
+    ok('E1.1 payload 截断：路径 ≤4 段每段 ≤32 字符 + 长键名/答复原文零回显（journal 只吃首错路径+类别）')
+  }
+
+  // ③ 同答复重拉不耗尽：同一 (question, answer) 每轮 sweep 重拉不重复记账（防 200ms×3 假耗尽），
+  // 换合法答复后照常通过；成功答复清零（此后再问再 invalid 从 0 起算）。
+  {
+    const bus = makeEvents()
+    const schema = { type: 'object', properties: { choice: { type: 'string' } }, required: ['choice'] }
+    const BAD = JSON.stringify({ choice: 42 }) // 同一答复恒返回
+    const GOOD = JSON.stringify({ choice: '2.x' })
+    const RESUME = escalationPrompt(P('q'), QUESTION, GOOD)
+    const t0 = Date.now()
+    const { p, journal, driver, storage } = rig({
+      runId: 'run-e11-dedup',
+      steps: [qStep({ answer_schema: schema })],
+      scenarios: [sc('q', questionResult), { name: 'q-resume', match: { prompt: RESUME }, result: [{ status: 'done', text: '已按答复完成' }] }],
+      events: bus.events,
+      escalation: { answerFor: () => (Date.now() - t0 < 900 ? BAD : GOOD) }, // ~4 轮 sweep 同答复重拉，之后合法
+    })
+    await until(() => createIds(driver).length >= 1, 'q 初派')
+    bus.feed(idleEv()) // poll → 问句挂起
+    await until(() => journalEventTypes(storage).includes('escalation-invalid'), '首条 invalid 记账（同答复只此一条）')
+    await until(() => journal.getStepState('q')?.state === 'blocked' && Date.now() - t0 >= 900, '同答复重拉窗走完（步仍 blocked）')
+    assert.equal(journal.getStepState('q').state, 'blocked', '同答复重拉期步保持 blocked（不耗尽不终局）')
+    bus.feed(idleEv()) // 唤醒 → 拉到合法答复（清零后通过）→ 重派
+    await until(() => createIds(driver).includes(RESUME), '合法答复后重派')
+    bus.feed(idleEv()) // poll → 重派产出 done
+    const out = await settle(p)
+    assert.equal(invalidEventsOf(storage).length, 1, '同 (question, answer) 重拉 N 轮 → escalation-invalid 恰 1 条（去重不计数）')
+    assert.deepEqual(createIds(driver), [P('q'), RESUME], '合法答复后照常重派')
+    assert.deepEqual([out.status, out.completed], ['completed', ['q']], '重答通道未被假耗尽杀死')
+    ok('E1.1 同答复重拉不耗尽：去重恰 1 条事件 + 换合法答复通过 + 重派一条龙完好')
+  }
+
+  // ③ 重启计数仍在：计数从盘上事件流推导（escalationInvalidCount）而非内存累加——预置 2 条
+  // 前进程 invalid 事件的 journal，本进程首个新答复（第 3 条 distinct）即耗尽。blocked 步的
+  // 跨进程重入归 S6 接线（预扫 NOT_FRESH 拒入），此处夹具冻结的是「事件流半边」的语义：
+  // 新进程读同一事件流得同数。
+  {
+    const bus = makeEvents()
+    const schema = { type: 'object', properties: { choice: { type: 'string' } }, required: ['choice'] }
+    const seeded = {
+      version: 2,
+      runId: 'run-e11-restart',
+      updatedAt: 4,
+      steps: { q: { state: 'declared', attempts: 0, history: [{ from: null, to: 'declared', at: 1 }] } },
+      engineSessions: [],
+      events: [
+        { type: 'escalation-invalid', at: 2, payload: { stepId: 'q', path: '答复', category: 'type-mismatch' } },
+        { type: 'escalation-invalid', at: 3, payload: { stepId: 'q', path: null, category: 'not-json' } },
+      ],
+    }
+    // 预置 storage：本文件的 memStorage() 无初始文本参数（与 salvage 测试不同形），重启夹具自造同形 storage。
+    let seededText = JSON.stringify(seeded)
+    const storage = { read: () => seededText, write: (t) => (seededText = t) }
+    const clock = manualClock(20_000)
+    const journal = createJournal({ storage, runId: 'run-e11-restart', now: clock })
+    const driver = createDriver('mock', { scenarios: [sc('q', questionResult)], now: clock })
+    let round = -1
+    const BAD = [JSON.stringify({ choice: 1 })] // 新答复必须真不过 schema（choice 数字 vs string）——2 条预置 + 这条 = 3 → 耗尽
+    const p = run({ runId: 'run-e11-restart', steps: [qStep({ answer_schema: schema })] }, {
+      journal, driver, events: bus.events, now: clock,
+      onEvent: () => {}, escalation: { answerFor: () => (round < BAD.length ? BAD[++round] : null) },
+    })
+    await until(() => createIds(driver).length >= 1, 'q 续派（declared 现场）')
+    bus.feed(idleEv()) // poll → 问句挂起 → 本进程首个新答复即耗尽（2+1=3）
+    await until(() => journalEventTypes(storage).includes('escalation-invalid-exhausted'), '预置 2 条 + 本进程第 1 条新答复 = 3 → 即刻耗尽')
+    const out = await settle(p)
+    assert.equal(invalidEventsOf(storage).length, 3, '预置 2 条 + 本进程 1 条 = 3（重启后计数仍在）')
+    assert.equal(out.steps.q.state, 'failed', '重启存活计数直接驱动耗尽终局')
+    ok('E1.1 重启计数仍在：预置事件流的 invalid 计数在新进程照算（第 3 条 distinct 即耗尽）')
+  }
+
+  // 计熔断：耗尽 = 一次真实失败进连败计数——q 耗尽(1) + f1/f2 驱动级失败(2,3) → 第 3 连败
+  // 熔断 → run blocked(consecutive-failures)。若无耗尽计数则只有 2 连败（run failed 不熔断）。
+  {
+    const bus = makeEvents()
+    const schema = { type: 'object', properties: { choice: { type: 'string' } }, required: ['choice'] }
+    const BAD = [JSON.stringify({ choice: 1 }), JSON.stringify({ choice: 2 }), JSON.stringify({ choice: 3 })]
+    let round = -1
+    const { p, driver, storage } = rig({
+      runId: 'run-e11-breaker',
+      steps: [qStep({ answer_schema: schema }), step('f1'), step('f2')],
+      scenarios: [sc('q', questionResult), sc('f1', [{ status: 'failed', errorPart: 'x' }]), sc('f2', [{ status: 'failed', errorPart: 'y' }])],
+      events: bus.events,
+      escalation: { answerFor: () => (round < BAD.length ? BAD[++round] : null) },
+    })
+    await until(() => createIds(driver).length >= 3, 'q/f1/f2 三步初派')
+    bus.feed(idleEv()) // poll → f1/f2 驱动级失败(2 笔连败)、q 问句挂起（此后 sweep 逐轮 invalid）
+    const out = await settle(p)
+    assert.equal(out.status, 'blocked', '耗尽(1) + f1/f2(2,3) = 3 连败 → 熔断')
+    assert.equal(out.reason, 'consecutive-failures', '熔断原因如实（耗尽计入连败计数——非豁免路径）')
+    assert.equal(out.blocked.lastStep, 'q', '熔断由耗尽那笔触发（f1/f2 先败只计 2，未触线）')
+    assert.ok(journalEventTypes(storage).includes('escalation-invalid-exhausted'), '耗尽封条事件在案')
+    ok('E1.1 计熔断：耗尽如实计入连败计数（第 3 连败触发 run blocked）')
+  }
+
+  // 无 answer_schema 步逐位不变：任意非空字符串答复（含非 JSON）照旧 answered + 重派；
+  // 全程零 escalation-invalid/零计数面接触。
+  {
+    const bus = makeEvents()
+    const ANSWER = '装 2.x，别问了'
+    const RESUME = escalationPrompt(P('q'), QUESTION, ANSWER)
+    let armed = false
+    const { p, journal, driver, storage } = rig({
+      runId: 'run-e11-noschema',
+      steps: [qStep(), step('d', ['q'])], // q 无 answer_schema
+      scenarios: [sc('q', questionResult), { name: 'q-resume', match: { prompt: RESUME }, result: [{ status: 'done', text: '已按答复完成' }] }, sc('d', [{ status: 'done', text: 'D' }])],
+      events: bus.events,
+      escalation: { answerFor: () => (armed ? ANSWER : null) },
+    })
+    await until(() => createIds(driver).length >= 1, 'q 初派')
+    bus.feed(idleEv()) // poll → 问句产出 → 挂起
+    await until(() => journal.getStepState('q')?.state === 'blocked', '问句挂起')
+    armed = true
+    bus.feed(idleEv()) // 唤醒 → 字符串答复照旧通过 → 重派
+    await until(() => createIds(driver).includes(RESUME), '字符串答复重派（逐位旧路径）')
+    bus.feed(idleEv()) // poll → q done
+    await until(() => createIds(driver).includes(P('d')), 'q done → d 派发')
+    bus.feed(idleEv()) // poll → d done
+    const out = await settle(p)
+    const types = journalEventTypes(storage)
+    assert.deepEqual(createIds(driver), [P('q'), RESUME, P('d')], '无 schema：字符串答复原样进 escalationPrompt 重派')
+    assert.ok(types.includes('escalation-answered') && !types.includes('escalation-invalid'), 'answered 照落、零 invalid（逐位不变）')
+    assert.deepEqual([out.status, out.completed], ['completed', ['q', 'd']], '无 answer_schema 步语义逐位不变')
+    ok('E1.1 无 answer_schema 步逐位不变：非 JSON 字符串答复照旧通过（零校验零计数）')
+  }
+}
+
+console.log(`\n引擎调度器测试（S4 门：T3.2 + T3.2b + T3.5 scheduler 侧 + R2.1 trigger_rule 三档 + R2.3 skipped 八态 + R2.2 run_if + R2.4 补偿清理步 + E1.1 答复 schema/invalid 上限）：${passed} 项全过`)

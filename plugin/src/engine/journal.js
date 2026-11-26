@@ -14,11 +14,13 @@
 //      形状不过 / runId 不符 / 读盘抛错 → torn：只读作废、永不重建、撕裂字节原样保留
 //      （自动化写入会销毁「可能已完成」的证据；与 plan-gate 矩阵 dispatch-review#4 同哲学）。
 //
-// 状态机（§3 + P4-E 增量）：declared → dispatching → running → done | failed | blocked | superseded；
-// done/superseded 是终态（无出边）；failed→dispatching 是 attempt 循环的重入边（§1：失败计数
-// 持久化、maxAttempts 含初派、cooldown 取上一条 dispatching 时间戳都靠它）；blocked→dispatching
-// 是 P4-E 的恢复重入边（问句挂起的步在人工答复后重派，attempts/lastDispatchAt 同 dispatching
-// 语义刷新——蓝图 §P4「答复后恢复」）。
+// 状态机（§3 + P4-E + R2.3 八态增量）：declared → dispatching → running → done | failed |
+// blocked | superseded | skipped；done/superseded/skipped 是终态（无出边）；failed→dispatching
+// 是 attempt 循环的重入边（§1：失败计数持久化、maxAttempts 含初派、cooldown 取上一条
+// dispatching 时间戳都靠它）；blocked→dispatching 是 P4-E 的恢复重入边（问句挂起的步在人工
+// 答复后重派，attempts/lastDispatchAt 同 dispatching 语义刷新——蓝图 §P4「答复后恢复」）。
+// R2.3 两条新边：declared→skipped（只发生在派发前——skip 级联 / run_if 求值 false）与
+// blocked→failed（E1.2 REJECT 专用）；skipped 无出边（跳过即定，不复活）。
 // 「单向」= 进度不回退：running 及各终态永不回到早前态；且每条迁移都带 from 校验（stale-from
 // 即拒）——同 step 的第二个 in-flight 无法成立（§1 in-flight 去重的 journal 保证）。
 //
@@ -39,29 +41,35 @@
 import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-/** 状态机全集（§3）。 */
-export const JOURNAL_STATES = Object.freeze(['declared', 'dispatching', 'running', 'done', 'failed', 'blocked', 'superseded'])
+/** 状态机全集（§3 + R2.3 八态：+skipped）。 */
+export const JOURNAL_STATES = Object.freeze(['declared', 'dispatching', 'running', 'done', 'failed', 'blocked', 'superseded', 'skipped'])
 
 /**
  * journal record 形状版本（P1.2 第 8 条，lightflow passport_version 先例）：emptyRecord 写
- * version: 1，为 record 形状未来演进留迁移缝。读旧 record（无 version 字段——本版本之前的
- * 盘上真相）兼容放行 + console.warn 一条（createJournal 装载路径记，validateJournalRecord
- * 保持纯函数不吭声）；带 version 但 ≠ 本版本的一律 torn（shape-invalid）——未来形状不猜，
- * 宁可 fail-closed 让人来看，不静默误读。
+ * version: 2（R2.3 起八态 record；v1 七态盘上真相装载时升戳，见 createJournal 装载路径），
+ * 为 record 形状未来演进留迁移缝。读旧 record（无 version 字段的第一代盘上真相，或 version
+ * 低于本版本的旧形状）兼容放行 + console.warn 一条 + 装载升戳（createJournal 路径记并补写，
+ * validateJournalRecord 保持纯函数不吭声）；带 version 但不在白名单 {旧版本…, 本版本} 之外的
+ * 一律 torn（shape-invalid）——未来形状不猜，宁可 fail-closed 让人来看，不静默误读。
+ * 回滚 known-limitation（R2.3 记档）：新版本写的 v2 journal 被旧版本（如 0.4.1，版本门只认 v1）
+ * 读 = torn——fail-closed 是正确行为（旧代码不认识新形状，宁可停机不误读），跨版本降级回滚
+ * 须先清 journal 或升级读方。
  */
-export const JOURNAL_RECORD_VERSION = 1
+export const JOURNAL_RECORD_VERSION = 2
 
 /**
  * 合法迁移表。键=当前态，值=允许的下一态；null（未注册）只允许到 declared（播种）。
  * failed→dispatching（attempt 循环）与 blocked→dispatching（P4-E 问句答复后恢复）是仅有的
- * 两条重入边；done/superseded 无出边。
+ * 两条重入边；done/superseded/skipped 无出边（skipped 不进表即无出边）。
+ * R2.3 两新边：declared→skipped（skip 级联 / run_if 求值 false，都只发生在派发前）；
+ * blocked→failed（E1.2 REJECT 专用——问句被拒即失败收敛，attempts 既有计数不变）。
  */
 export const LEGAL_TRANSITIONS = Object.freeze({
-  declared: Object.freeze(['dispatching', 'superseded']),
+  declared: Object.freeze(['dispatching', 'superseded', 'skipped']),
   dispatching: Object.freeze(['running', 'failed']),
   running: Object.freeze(['done', 'failed', 'blocked', 'superseded']),
   failed: Object.freeze(['dispatching']),
-  blocked: Object.freeze(['dispatching']), // P4-E：escalation 答复后恢复（scheduler resumeEscalations 专用）
+  blocked: Object.freeze(['dispatching', 'failed']), // P4-E 恢复（scheduler resumeEscalations）+ R2.3 的 E1.2 REJECT 边
 })
 
 const FAILWRITE_FORMS = Object.freeze(['before', 'mid', 'after'])
@@ -136,7 +144,10 @@ function stepShapeOk(step) {
 /** 顶层形状校验（plan-gate validateStoreRecord 同哲学：顶层从严、深层适度）。合法返回原值，否则 null。 */
 export function validateJournalRecord(value) {
   if (!isPlainObject(value)) return null
-  if (value.version !== undefined && value.version !== JOURNAL_RECORD_VERSION) return null // 旧 record 无 version 放行；未来版本不猜
+  // R2.3 版本白名单 {1, 2}：无 version（第一代）放行；v1（七态旧形状）放行——装载路径升戳；
+  // 其余（未来/未知版本）一律 torn——未来形状不猜。白名单用常量拼装（未来 bump 只改
+  // JOURNAL_RECORD_VERSION 与此处的 legacy 集两处）。
+  if (value.version !== undefined && ![1, JOURNAL_RECORD_VERSION].includes(value.version)) return null
   if (typeof value.runId !== 'string' || value.runId.length === 0) return null
   if (!isFiniteNum(value.updatedAt)) return null
   if (!isPlainObject(value.steps)) return null
@@ -208,13 +219,18 @@ export function createJournal({ storage, runId, fault = null, now, onEvent } = {
         if (!rec) torn = { reason: 'shape-invalid' }
         else if (rec.runId !== runId) torn = { reason: 'run-mismatch' }
         else {
-          // 旧版本 record（无 version 字段）兼容放行：按 v1 解释并就地补版本戳（下次落盘即带上）；
-          // 显式记 warn（P1.2 第 8 条迁移缝）。
-          const legacy = rec.version === undefined
-          if (legacy) {
-            console.warn(`[reeve journal] run "${runId}"：盘上 record 缺 version 字段（旧版本形状），按 v${JOURNAL_RECORD_VERSION} 兼容读取；下次落盘将补写 version`)
+          // 旧版本 record 兼容 + 装载升戳（R2.3；完全镜像 legacy 补戳路径，用常量不用字面量——
+          // 未来 bump 只改 JOURNAL_RECORD_VERSION 一处，镜像承诺可逐字核验）：无 version 字段
+          // （第一代盘上真相）或 version 低于当前版本（如 v1 七态 record 遇 v2 八态读方）都按
+          // 当前版本解释并就地补戳——否则旧 record 以 spread 续写永远停在旧版本身份，「下次
+          // 落盘升当前版」会静默失败。显式记 warn（P1.2 第 8 条迁移缝 + R2.3 升戳缝）。
+          // 回滚 known-limitation（见 JOURNAL_RECORD_VERSION 注）：新版写的 v2 被旧版读 = torn。
+          const needsStamp = rec.version === undefined || (typeof rec.version === 'number' && rec.version < JOURNAL_RECORD_VERSION)
+          if (needsStamp) {
+            const why = rec.version === undefined ? '缺 version 字段（旧版本形状）' : `version ${rec.version} 低于当前 v${JOURNAL_RECORD_VERSION}`
+            console.warn(`[reeve journal] run "${runId}"：盘上 record ${why}，按 v${JOURNAL_RECORD_VERSION} 兼容读取并升戳；下次落盘将补写 version`)
           }
-          record = legacy ? { ...rec, version: JOURNAL_RECORD_VERSION } : rec
+          record = needsStamp ? { ...rec, version: JOURNAL_RECORD_VERSION } : rec
         }
       }
     }
@@ -339,6 +355,13 @@ export function createJournal({ storage, runId, fault = null, now, onEvent } = {
         out[id] = { state: step.state, attempts: step.attempts, lastDispatchAt: step.lastDispatchAt }
       }
       return out
+    },
+
+    /** 事件流读数（E1.1 escalation-invalid 计数的事件源——escalationInvalidCount 消费；
+        逐条浅拷贝与内存真相解引用；torn/degraded → null，deny 同 getStepState/listSteps）。 */
+    listEvents() {
+      if (blocked()) return null
+      return record.events.map((e) => ({ ...e }))
     },
 
     /** engine-owned set 读数；torn/degraded → false（deny：宁可不认自家会话，不可错认）。 */

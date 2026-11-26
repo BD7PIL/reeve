@@ -33,8 +33,9 @@
 // 注入面：无（纯函数；测试也不需要时钟/故障注入——这是 M2.5① 的渲染面，不是执行面）。
 // 「不在飞」的判定走显式 outcome.status 参数，不看任何真实时钟。
 
-/** journal 状态 → 视觉桶（M2.5① 点名 done/running/pending/failed 四桶 + journal 实有的另两态）。 */
-export const STATE_BUCKETS = Object.freeze(['done', 'running', 'pending', 'failed', 'blocked', 'superseded'])
+/** journal 状态 → 视觉桶（M2.5① 点名 done/running/pending/failed 四桶 + journal 实有的另两态；
+ * R2.3 八态增 skipped 第七桶——纯「不需要」自成一体，不并进任何既有桶）。 */
+export const STATE_BUCKETS = Object.freeze(['done', 'running', 'pending', 'failed', 'blocked', 'superseded', 'skipped'])
 
 /** 桶 → mermaid classDef 名（常量导出，测试与下游报告模板可对照）。 */
 export const BUCKET_CLASS = Object.freeze({
@@ -44,6 +45,7 @@ export const BUCKET_CLASS = Object.freeze({
   failed: 'st-failed',
   blocked: 'st-blocked',
   superseded: 'st-superseded',
+  skipped: 'st-skipped',
 })
 
 /** classDef 定义行（顺序即图例顺序）。实色底 + 白字，深浅主题都成立。 */
@@ -54,16 +56,18 @@ export const BUCKET_CLASSDEFS = Object.freeze([
   'classDef st-failed fill:#cf222e,stroke:#cf222e,color:#ffffff',
   'classDef st-blocked fill:#9a6700,stroke:#9a6700,color:#ffffff',
   'classDef st-superseded fill:#6e7781,stroke:#adbac7,stroke-dasharray:4 3,color:#ffffff',
+  'classDef st-skipped fill:#57606a,stroke:#57606a,stroke-dasharray:2 2,color:#ffffff',
 ])
 
 const BUCKET_OF_STATE = Object.freeze({
   done: 'done',
   running: 'running',
-  dispatching: 'running', // 在飞 = 进行中（视觉桶只有六格，journal 的 dispatching 并入 running）
+  dispatching: 'running', // 在飞 = 进行中（视觉桶七格，journal 的 dispatching 并入 running）
   declared: 'pending', // 已播种未派 = 未开始
   failed: 'failed',
   blocked: 'blocked',
   superseded: 'superseded',
+  skipped: 'skipped', // R2.3：跳过 = 纯「不需要」（skip 级联/耗尽/run_if），自成第七桶
 })
 
 /** journal 状态 → 视觉桶；未知/缺省一律 pending（「不知道」不是「进行中」，也不能假红假绿）。 */
@@ -94,7 +98,7 @@ const frame = (extra = {}) => ({ ok: false, errors: [], empty: false, mermaid: '
 
 /** 组 markdown：```mermaid 围栏 + 一行图例（图例顺序 = BUCKET_CLASSDEFS 顺序）。 */
 function toMarkdown(mermaid) {
-  const legend = '图例：绿=done · 蓝=running（含 dispatching） · 灰=pending（含 declared/未知） · 红=failed · 琥珀=blocked · 虚灰=superseded'
+  const legend = '图例：绿=done · 蓝=running（含 dispatching） · 灰=pending（含 declared/未知） · 红=failed · 琥珀=blocked · 虚灰=superseded · 点灰=skipped'
   return ['```mermaid', mermaid, '```', '', legend, ''].join('\n')
 }
 

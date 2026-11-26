@@ -472,6 +472,17 @@
             { "stepId": "prepare", "state": "done", "attempts": 1 },
             { "stepId": "await-human", "state": "blocked", "attempts": 1 }
           ]
+        },
+        {
+          "runId": "run-ci-skipped",
+          "kind": "declaration",
+          "status": "completed",
+          "updatedAt": 1792646380000,
+          "steps": [
+            { "stepId": "build-app", "state": "done", "attempts": 1, "description": "Build extension pack" },
+            { "stepId": "deploy-canary", "state": "skipped", "attempts": 0 },
+            { "stepId": "archive-logs", "state": "skipped", "attempts": 0 }
+          ]
         }
       ]
     },

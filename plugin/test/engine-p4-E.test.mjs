@@ -39,10 +39,11 @@
 // 运行：node plugin/test/engine-p4-E.test.mjs（assert 失败即抛、非零退出；成功自然退出）
 import assert from 'node:assert/strict'
 
-import { createJournal } from '../src/engine/journal.js'
+import { createJournal, validateJournalRecord } from '../src/engine/journal.js'
 import { createDriver } from '../src/engine/driver.js'
-import { escalationPrompt, normalizeAnswer, parseQuestion } from '../src/engine/escalation.js'
-import { run } from '../src/engine/scheduler.js'
+import { ESCALATION_REJECT_KEYWORD, escalationInvalidCount, escalationPrompt, normalizeAnswer, parseQuestion } from '../src/engine/escalation.js'
+import { NOT_FRESH_CODE, run } from '../src/engine/scheduler.js'
+import { runStatusCode } from '../src/engine/salvage-report.js'
 
 let passed = 0
 const ok = (label) => {
@@ -611,6 +612,20 @@ console.log('10. Q3 答复来源归档（normalizeAnswer）')
   assert.deepEqual(normalizeAnswer({ answer: 'a' }), { answer: 'a', operator: null, source: 'unknown' }, '对象缺省 operator/source → null/unknown')
   assert.deepEqual(normalizeAnswer({ answer: 'a', source: 'telegram' }), { answer: 'a', operator: null, source: 'unknown' }, '越界 source → unknown（枚举闭域 harness/api/panel）')
   assert.deepEqual(normalizeAnswer({ answer: 'a', operator: 42, source: 'api' }), { answer: 'a', operator: null, source: 'api' }, 'operator 非字符串 → null（source 照收）')
+  // E1.2 拒绝通道 + trim 修复（「不 trim」现状随本件修——两形状 answer 都 trim 后归一）：
+  assert.deepEqual(normalizeAnswer('REJECT'), { answer: 'REJECT', reject: true, operator: null, source: 'unknown' }, '文本保留字（兼容面）→ reject:true')
+  assert.deepEqual(normalizeAnswer('reject'), { answer: 'reject', reject: true, operator: null, source: 'unknown' }, '保留字大小写不敏感')
+  assert.deepEqual(normalizeAnswer('  REJECT  '), { answer: 'REJECT', reject: true, operator: null, source: 'unknown' }, 'trim 后整词命中；归一 answer 已 trim')
+  assert.deepEqual(normalizeAnswer('REJECTED'), { answer: 'REJECTED', operator: null, source: 'unknown' }, '负例只留 REJECTED（不带 reject 键）')
+  assert.deepEqual(normalizeAnswer('REJECT 先看下日志'), { answer: 'REJECT 先看下日志', operator: null, source: 'unknown' }, '非整词（带正文）不按保留字解释（合法答复）')
+  assert.deepEqual(normalizeAnswer('  装 2.x  '), { answer: '装 2.x', operator: null, source: 'unknown' }, '普通答复 trim 归一')
+  assert.equal(normalizeAnswer('   '), null, '纯空白 = 未答（trim 修复）')
+  assert.deepEqual(normalizeAnswer({ answer: 'REJECT' }), { answer: 'REJECT', operator: null, source: 'unknown' }, '结构化通道不带 reject 字段：正当数据恰为 "REJECT" 不误触（不走魔法词）')
+  assert.deepEqual(normalizeAnswer({ answer: ' 随便 ', reject: true, operator: 'bd7pil', source: 'panel' }), { answer: '随便', reject: true, operator: 'bd7pil', source: 'panel' }, '结构化拒绝：reject 严格 === true 才收，answer trim')
+  for (const v of [{ answer: 'a', reject: false }, { answer: 'a', reject: 'yes' }, { answer: 'a', reject: 1 }]) {
+    assert.equal('reject' in normalizeAnswer(v), false, `reject 非严格 true 不收（无 reject 键）：${JSON.stringify(v)}`)
+  }
+  assert.equal(normalizeAnswer({ answer: '   ' }), null, '对象形状纯空白 answer = 未答（trim 修复）')
   // 端到端：对象形状答复 → escalation-answered payload 带 operator + source；恢复 prompt 用 answer。
   // （armed 旗标同第 1 节：未 armed 前恒「未答」，挂起可观察——答复即答的话 blocked 同轮穿过，等不到。）
   const QUESTION = '用哪个 source？'
@@ -647,4 +662,289 @@ console.log('10. Q3 答复来源归档（normalizeAnswer）')
   ok('Q3：纯字符串旧形状 source=unknown（第 1 节台账）+ 对象形状 operator/source 落 payload + 越界 source 归 unknown + 未答形状逐形态 null')
 }
 
-console.log(`\n引擎 P4-E escalation 测试（T4.1 门：挂起/兄弟/恢复 + 分支独立/超时/答复源/参数面）：${passed} 项全过`)
+// ---- 11. E1.1 纯函数面：ESCALATION_REJECT_KEYWORD 占位常量 + escalationInvalidCount 事件流推导 ----
+console.log('11. E1.1 纯函数面（REJECT 保留字常量 + invalid 计数）')
+{
+  // normalizeAnswer E1.2 已识别保留字（文本兼容面）——行为面（全链/优先级/熔断）随 §12。
+  assert.deepEqual(normalizeAnswer('REJECT'), { answer: 'REJECT', reject: true, operator: null, source: 'unknown' }, 'normalizeAnswer 识别保留字（E1.2 兼容面落地）')
+  assert.equal(ESCALATION_REJECT_KEYWORD, 'REJECT', 'E1.2 占位常量 = REJECT（文本保留字，大小写不敏感语义随 E1.2）')
+  // escalationInvalidCount：自该 stepId 最近一次 escalation-answered 起的 escalation-invalid 条数
+  // （事件流推导——journal record.events 形状纯数据；重启后新进程读同一流得同数）。
+  const inv = (stepId, at) => ({ type: 'escalation-invalid', at, payload: { stepId, path: '答复', category: 'not-json' } })
+  const ansE = (stepId, at) => ({ type: 'escalation-answered', at, payload: { stepId, answer: 'x', operator: null, source: 'unknown' } })
+  const exh = (stepId, at) => ({ type: 'escalation-invalid-exhausted', at, payload: { stepId } })
+  assert.equal(escalationInvalidCount([inv('q', 1), inv('q', 2), inv('q', 3)], 'q'), 3, '无答复历史 = 全量')
+  assert.equal(escalationInvalidCount([inv('q', 1), ansE('q', 2), inv('q', 3)], 'q'), 1, '最近一次 answered 起计数（成功答复即清零）')
+  assert.equal(escalationInvalidCount([inv('q', 1), exh('q', 2), inv('q', 3)], 'q'), 2, 'exhausted 封条不清零计数线（销挂起账归 salvage，答复线只有 answered）')
+  assert.equal(escalationInvalidCount([inv('q', 1), ansE('p', 2)], 'q'), 1, '跨步 answered/invalid 互不干扰（逐 stepId 归账）')
+  assert.equal(escalationInvalidCount([{ type: 'escalation-invalid' }], 'q'), 0, 'payload 缺 stepId 不归属（防御）')
+  assert.equal(escalationInvalidCount(null, 'q'), 0, '非数组 → 0（纯函数不抛）')
+  ok('E1.1 纯函数面：REJECT 保留字常量 + escalationInvalidCount 事件流推导（answered 清零线/跨步归账/防御形态）')
+}
+
+// ---- 12. E1.2 REJECT 分支：结构化主通道 + 文本保留字兼容面（蓝图 §2 E1.2）----
+console.log('12. E1.2 REJECT 分支（拒绝全链/熔断不变/不误触/优先级/补偿载体/resume 不复活）')
+{
+  const QUESTION = '目标机装 2.x 还是 3.x？'
+  const questionResult = [questionDone(QUESTION)]
+
+  // 12a. 中间步拒绝全链（文本保留字兼容面）：escalation-answered（payload 增 reject:true——
+  //      salvage 配对销账靠它）→ blocked→failed（stamp rejected-by-operator）→ all-succeeded
+  //      下游 superseded 链；兄弟照常；run failed + finish 记 rejected 源头 stepId；六码 1。
+  {
+    const bus = makeEvents()
+    let armed = false
+    const { p, journal, driver, storage } = rig({
+      runId: 'run-p4e-reject-chain',
+      steps: [step('q'), step('s'), step('d', ['q'])],
+      scenarios: [
+        { name: 'q', match: { prompt: P('q') }, result: questionResult },
+        { name: 's', match: { prompt: P('s') }, result: [{ status: 'running' }, { status: 'done', text: 'S 完' }] },
+      ],
+      events: bus.events,
+      escalation: { answerFor: () => (armed ? 'REJECT' : null) },
+    })
+    await until(() => createIds(driver).length >= 2, 'q、s 首批派发')
+    bus.feed(idleEv())
+    await until(() => journal.getStepState('q').state === 'blocked', 'q 挂起')
+    armed = true
+    bus.feed(idleEv()) // 唤醒 → 拉到 REJECT → 拒绝终局
+    const out = await settle(p)
+    assert.equal(journal.getStepState('q').state, 'failed', '拒绝 → 步 failed（blocked→failed 专用终局边）')
+    const failedAt = journal.getStepState('q').history.at(-1)
+    assert.deepEqual(
+      { from: failedAt.from, to: failedAt.to, reason: failedAt.payload?.reason },
+      { from: 'blocked', to: 'failed', reason: 'rejected-by-operator' },
+      'stamp rejected-by-operator 在案',
+    )
+    assert.equal(journal.getStepState('d').state, 'superseded', 'all-succeeded 下游 d → superseded 链')
+    assert.equal(journal.getStepState('s').state, 'done', '兄弟 s 照常完成（拒绝只终局依赖分支）')
+    assert.deepEqual(createIds(driver), [P('q'), P('s')], '拒绝不重派（零恢复 prompt create）')
+    assert.deepEqual(
+      JSON.parse(storage.read()).events.find((e) => e.type === 'escalation-answered').payload,
+      { stepId: 'q', answer: 'REJECT', operator: null, source: 'unknown', question: QUESTION, reject: true },
+      'escalation-answered payload 增 reject:true（审计 + salvage 配对销账）',
+    )
+    assert.equal(out.status, 'failed', 'run failed')
+    assert.deepEqual(out.rejected, ['q'], 'finish 记 rejected 源头 stepId')
+    assert.deepEqual(out.superseded, ['d'], '下游作废如实进桶')
+    assert.equal(runStatusCode(validateJournalRecord(JSON.parse(storage.read()))), 1, '拒绝终局 salvage 六码 1（answered 销账——无未配对 escalated，无需额外封条）')
+    ok('E1.2 中间步拒绝全链：answered(reject:true)→failed(stamp)→下游 superseded→run failed+rejected 桶→六码 1')
+  }
+
+  // 12b. 熔断计数不变：q 拒绝 + f1/f2 驱动级失败 = 2 连败 → run failed 非熔断（若拒绝计入
+  //      连败则为 3 → blocked）。拒绝是专用终局路径，不走 terminalFailure 计数。
+  {
+    const bus = makeEvents()
+    let armed = false
+    const { p, journal, driver } = rig({
+      runId: 'run-p4e-reject-breaker',
+      steps: [step('q'), step('f1'), step('f2')],
+      scenarios: [
+        { name: 'q', match: { prompt: P('q') }, result: questionResult },
+        { name: 'f1', match: { prompt: P('f1') }, result: [{ status: 'failed', errorPart: 'x' }] },
+        { name: 'f2', match: { prompt: P('f2') }, result: [{ status: 'failed', errorPart: 'y' }] },
+      ],
+      events: bus.events,
+      escalation: { answerFor: () => (armed ? 'REJECT' : null) },
+    })
+    await until(() => createIds(driver).length >= 3, 'q/f1/f2 三步初派')
+    bus.feed(idleEv()) // poll → f1/f2 失败（2 连败）、q 挂起
+    await until(() => journal.getStepState('q').state === 'blocked', 'q 挂起')
+    armed = true
+    bus.feed(idleEv()) // q 拒绝（若计入连败则第 3 笔 → 熔断）
+    const out = await settle(p)
+    assert.equal(out.status, 'failed', '拒绝不计划熔断：f1/f2(2) 连败未触线 → run failed（拒绝若计入则 blocked）')
+    assert.equal(out.reason, undefined, '无熔断记档（拒绝与熔断互斥并存时各自如实）')
+    assert.deepEqual(out.rejected, ['q'], '拒绝源头如实')
+    assert.ok(out.failed.includes('f1') && out.failed.includes('f2') && out.failed.includes('q'), '拒绝步与两笔驱动级失败全部 failed 桶')
+    ok('E1.2 熔断计数不变：拒绝零计入 consecutiveFailures（2 连败不触线 → run failed 非 blocked）')
+  }
+
+  // 12c. 结构化通道不误触（验收行）：正当数据恰为 "REJECT"（对象形状、无 reject 字段）→
+  //      普通答复照常通过重派；escalation-answered 无 reject 键（逐位旧形状）。
+  {
+    const bus = makeEvents()
+    const RESUME = escalationPrompt(P('q'), QUESTION, 'REJECT')
+    let mode = null // null 未答 | 'data' 正当数据
+    const { p, journal, driver, storage } = rig({
+      runId: 'run-p4e-reject-nofalse',
+      steps: [step('q')],
+      scenarios: [
+        { name: 'q', match: { prompt: P('q') }, result: questionResult },
+        { name: 'q-resume', match: { prompt: RESUME }, result: [{ status: 'done', text: '已按答复完成' }] },
+      ],
+      events: bus.events,
+      escalation: { answerFor: () => (mode === 'data' ? { answer: 'REJECT', operator: 'bd7pil', source: 'panel' } : null) },
+    })
+    await until(() => createIds(driver).length >= 1, 'q 初派')
+    bus.feed(idleEv())
+    await until(() => journal.getStepState('q').state === 'blocked', 'q 挂起')
+    mode = 'data'
+    bus.feed(idleEv())
+    await until(() => createIds(driver).includes(RESUME), '"REJECT" 经结构化通道 → 正当数据照常重派')
+    bus.feed(idleEv()) // poll → 重派 done
+    const out = await settle(p)
+    const answered = JSON.parse(storage.read()).events.find((e) => e.type === 'escalation-answered')
+    assert.equal('reject' in answered.payload, false, '正当数据的 escalation-answered 无 reject 键')
+    assert.deepEqual([out.status, out.completed], ['completed', ['q']], '正当数据 run completed')
+    ok('E1.2 结构化通道不误触：对象形状 answer="REJECT"（无 reject 字段）→ 普通答复重派 completed')
+  }
+
+  // 12c2. 结构化拒绝主通道：reject:true 即拒（answer 词面无关、可带 operator/source 归档）。
+  {
+    const bus = makeEvents()
+    let armed = false
+    const { p, journal, storage, driver } = rig({
+      runId: 'run-p4e-reject-field',
+      steps: [step('q')],
+      scenarios: [{ name: 'q', match: { prompt: P('q') }, result: questionResult }],
+      events: bus.events,
+      escalation: { answerFor: () => (armed ? { answer: '通过', reject: true, operator: 'bd7pil', source: 'panel' } : null) },
+    })
+    await until(() => createIds(driver).length >= 1, 'q 初派')
+    bus.feed(idleEv())
+    await until(() => journal.getStepState('q').state === 'blocked', 'q 挂起')
+    armed = true
+    bus.feed(idleEv())
+    const out = await settle(p)
+    assert.equal(journal.getStepState('q').state, 'failed', 'reject:true 即拒绝（answer 词面无关）')
+    assert.equal(journal.getStepState('q').history.at(-1).payload.reason, 'rejected-by-operator', 'stamp 如实')
+    assert.deepEqual(
+      JSON.parse(storage.read()).events.find((e) => e.type === 'escalation-answered').payload,
+      { stepId: 'q', answer: '通过', operator: 'bd7pil', source: 'panel', question: QUESTION, reject: true },
+      '结构化拒绝 payload 带 answer/operator/source/reject（Q3 归档全键）',
+    )
+    assert.deepEqual(out.rejected, ['q'], 'rejected 桶')
+    ok('E1.2 结构化拒绝主通道：reject:true 字段即拒 + operator/source 落台账')
+  }
+
+  // 12d. REJECTED 负例（行为面）+ trim 变体：'REJECTED' 非保留字 → 普通答复重派 completed。
+  {
+    const bus = makeEvents()
+    const RESUME = escalationPrompt(P('q'), QUESTION, 'REJECTED')
+    let armed = false
+    const { p, journal, driver, storage } = rig({
+      runId: 'run-p4e-reject-negative',
+      steps: [step('q')],
+      scenarios: [
+        { name: 'q', match: { prompt: P('q') }, result: questionResult },
+        { name: 'q-resume', match: { prompt: RESUME }, result: [{ status: 'done', text: '已按答复完成' }] },
+      ],
+      events: bus.events,
+      escalation: { answerFor: () => (armed ? '  REJECTED  ' : null) }, // trim 后整词但非保留字
+    })
+    await until(() => createIds(driver).length >= 1, 'q 初派')
+    bus.feed(idleEv())
+    await until(() => journal.getStepState('q').state === 'blocked', 'q 挂起')
+    armed = true
+    bus.feed(idleEv())
+    await until(() => createIds(driver).includes(RESUME), 'REJECTED 负例 → 普通答复重派（trim 归一进 prompt）')
+    bus.feed(idleEv())
+    const out = await settle(p)
+    assert.equal('reject' in JSON.parse(storage.read()).events.find((e) => e.type === 'escalation-answered').payload, false, 'REJECTED 无 reject 键')
+    assert.deepEqual([out.status, out.completed], ['completed', ['q']], 'REJECTED 负例 run completed')
+    ok('E1.2 REJECTED 负例（行为面）：非保留字照常通过（trim 后归一进重派 prompt）')
+  }
+
+  // 12e. 优先级：REJECT 判定先于 answer_schema（"reject" 非 JSON 词面 → 若无优先级会落
+  //      escalation-invalid；两级任一命中即拒绝）。
+  {
+    const bus = makeEvents()
+    let armed = false
+    const { p, journal, driver, storage } = rig({
+      runId: 'run-p4e-reject-schema',
+      steps: [step('q', [], { answer_schema: { type: 'object', properties: { choice: { type: 'string' } }, required: ['choice'] } })],
+      scenarios: [{ name: 'q', match: { prompt: P('q') }, result: questionResult }],
+      events: bus.events,
+      escalation: { answerFor: () => (armed ? 'reject' : null) }, // 大小写不敏感 + 非 JSON 词面
+    })
+    await until(() => createIds(driver).length >= 1, 'q 初派')
+    bus.feed(idleEv())
+    await until(() => journal.getStepState('q').state === 'blocked', 'q 挂起')
+    armed = true
+    bus.feed(idleEv())
+    const out = await settle(p)
+    assert.equal(journalEventTypes(storage).includes('escalation-invalid'), false, 'REJECT 判定先于 answer_schema：零 escalation-invalid（"reject" 非 JSON 但按拒绝处理）')
+    assert.equal(journal.getStepState('q').state, 'failed', '配 answer_schema 的步同样可拒绝')
+    assert.equal(journal.getStepState('q').history.at(-1).payload.reason, 'rejected-by-operator', 'stamp 如实')
+    assert.deepEqual([out.status, out.rejected], ['failed', ['q']], 'run failed + rejected 桶')
+    ok('E1.2 优先级：REJECT 先于 answer_schema（"reject" 非 JSON 照拒，零 invalid 事件）')
+  }
+
+  // 12f. 拒绝终局不复活：failed（rejected-by-operator）步的 journal 直接重入调度器 → 预扫
+  //      NOT_FRESH 拒入（failed 非续跑态；resume/matchAmend 只认 done）。
+  {
+    const bus = makeEvents()
+    let armed = false
+    const clock = manualClock(60_000)
+    const storage = memStorage()
+    const journal = createJournal({ storage, runId: 'run-p4e-reject-resume2', now: clock })
+    const driver = createDriver('mock', { scenarios: [{ name: 'q', match: { prompt: P('q') }, result: questionResult }], now: clock })
+    const p = run({ runId: 'run-p4e-reject-resume2', steps: [step('q')] }, {
+      journal, driver, events: bus.events, now: clock, onEvent: () => {},
+      escalation: { answerFor: () => (armed ? 'REJECT' : null) },
+    })
+    await until(() => createIds(driver).length >= 1, 'q 初派')
+    bus.feed(idleEv())
+    await until(() => journal.getStepState('q').state === 'blocked', 'q 挂起')
+    armed = true
+    bus.feed(idleEv())
+    await settle(p)
+    assert.equal(journal.getStepState('q').state, 'failed', '拒绝终局落账')
+    // 同 journal 重入调度器：预扫拒入（failed 非续跑态）——resume 不复活的结构面。
+    const j2 = createJournal({ storage, runId: 'run-p4e-reject-resume2', now: clock })
+    const d2 = createDriver('mock', { scenarios: [], now: clock })
+    await assert.rejects(
+      run({ runId: 'run-p4e-reject-resume2', steps: [step('q')] }, { journal: j2, driver: d2, events: bus.events, now: clock }),
+      (error) => error.code === NOT_FRESH_CODE,
+      'failed（rejected-by-operator）步重入调度器 → NOT_FRESH（resume 不复活）',
+    )
+    ok('E1.2 resume 不复活：拒绝终局 journal 重入 → NOT_FRESH 拒入（终态无出边）')
+  }
+
+  // 12g. escalationPrompt 保留字告知行（E1.2 传播面）：确定性模板不被破坏（测试 match.prompt
+  //      仍以本函数为单一事实来源）。
+  {
+    const a = escalationPrompt(P('x'), '装哪个版本？', '装 2.x')
+    assert.ok(a.includes('保留字') && a.includes('reject') && a.includes('REJECT'), '带保留字告知一行（结构化 reject 字段 + 文本 REJECT 双通道说明）')
+    assert.ok(a.includes('问句：装哪个版本？') && a.includes('答复：装 2.x'), '问句/答复段保持')
+    assert.equal(a, escalationPrompt(P('x'), '装哪个版本？', '装 2.x'), '确定性不变：同入参逐字符相等')
+    ok('E1.2 escalationPrompt：保留字告知一行 + 确定性模板保持')
+  }
+
+  // 12h. 拒绝 + 补偿清理步（R2.4 模式原样适用）：q 拒绝 → audit（all-done + q:failed 门开）
+  //      照跑收尾；report（all-done + q:superseded 门关）skipped。
+  {
+    const bus = makeEvents()
+    let armed = false
+    const { p, journal, driver } = rig({
+      runId: 'run-p4e-reject-cleanup',
+      steps: [
+        step('q'),
+        { stepId: 'audit', prompt: P('audit'), deps: ['q'], trigger_rule: 'all-done', run_if: 'q:failed' },
+        { stepId: 'report', prompt: P('report'), deps: ['q'], trigger_rule: 'all-done', run_if: 'q:superseded' },
+      ],
+      scenarios: [
+        { name: 'q', match: { prompt: P('q') }, result: questionResult },
+        { name: 'audit', match: { prompt: P('audit') }, result: [{ status: 'done', text: '失败已审计' }] },
+      ],
+      events: bus.events,
+      escalation: { answerFor: () => (armed ? { answer: '不做', reject: true, source: 'panel' } : null) },
+    })
+    await until(() => createIds(driver).length >= 1, 'q 初派')
+    bus.feed(idleEv())
+    await until(() => journal.getStepState('q').state === 'blocked', 'q 挂起')
+    armed = true
+    bus.feed(idleEv()) // q 拒绝终局 → audit 门开（q:failed）→ 派；report 门关（q:superseded）→ skipped
+    await until(() => createIds(driver).includes(P('audit')), '拒绝后 all-done 清理步照派（run_if q:failed 门开）')
+    bus.feed(idleEv()) // poll → audit done
+    const out = await settle(p)
+    assert.equal(journal.getStepState('audit').state, 'done', '清理步照跑收尾')
+    assert.equal(journal.getStepState('report').state, 'skipped', 'q:superseded 门关 skip')
+    assert.deepEqual([out.status, out.rejected, out.completed, out.skipped], ['failed', ['q'], ['audit'], ['report']], '拒绝现场的补偿载体全链如实')
+    ok('E1.2 拒绝 + 补偿清理步：all-done+run_if 门按 failed 态开合（audit 照跑 / report skipped）')
+  }
+}
+
+console.log(`\n引擎 P4-E escalation 测试（T4.1 门：挂起/兄弟/恢复 + 分支独立/超时/答复源/参数面 + E1.1 invalid 计数纯函数面 + E1.2 REJECT 分支）：${passed} 项全过`)

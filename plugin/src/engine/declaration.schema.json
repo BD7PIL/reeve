@@ -34,9 +34,22 @@
             "description": "前置 stepId 列表；无环、无自指、不引用不存在的 stepId。",
             "items": { "type": "string" }
           },
+          "trigger_rule": {
+            "type": "string",
+            "default": "all-succeeded",
+            "description": "join 语义（可选，R2.1）：对直接 deps 的就绪判据——all-succeeded（默认，现行为）全部 done 才 join；any-succeeded ≥1 dep done 即 join（其余前驱继续跑，不取消）；all-done 全部 deps 到终态即 join（无论成败——补偿载体）。枚举成员与「any-succeeded/all-done 且 deps 为空 → 编译错」由 declaration.js 代码校验（walkSchema 子集无 enum 关键字，单一事实来源在彼处）；调度器侧按步 trigger_rule 分流失败级联（scheduler.js 重评队列）。"
+          },
+          "run_if": {
+            "type": "string",
+            "description": "条件执行（可选，R2.2）：字符串表达式，只引用步态不引用 output。文法：操作数 = <stepId> 或 <stepId>:done|:failed|:skipped|:superseded（bare ≡ 到达终态且未被跳过）；运算符 ! > && > ||，支持括号；表达式内引用的 stepId 禁含 ':'（':' 是状态标签分隔符）。资源上限：表达式 ≤256 字节 / AST 节点数 ≤64 / 括号深度 ≤8，超限编译错（防递归下降求值器栈溢出）。闭包语义（编译条目本体，R2.2）：引用的 stepId 必须 ∈ 本步 deps 的传递闭包（declaration.js 复用 closureOf BFS 校验，闭包外编译错）；求值前置条件 = 全部引用步已终态（未满足 → 步停 declared 延迟求值，非终态引用≠false）；join-ready 且前置满足才求值——true 派发，false → skipped（via=run-if）。parser/求值器单一事实来源：plugin/src/engine/run-if.js。"
+          },
           "schema": {
             "type": "object",
             "description": "结果 JSON Schema（可选）；ask.js 用它校验子会话产出；声明路径上调度器在 done 迁移前用 declaration.js validateValue 校验回复文本（P1.2）。"
+          },
+          "answer_schema": {
+            "type": "object",
+            "description": "escalation 答复 JSON Schema（可选，E1.1）：本步产出问句挂起后，人工答复文本须合法 JSON 且过 declaration.js validateValue（与 schema 同一 walkSchema 子集——单一事实来源在彼处）。不过 → journal 只记 escalation-invalid（escalation-answered 不落、挂起档不删、不重派——escalated 事件保持未配对，salvage 六码 2 不漂 3）；同 (question, answer) 重复答复不记事件不计数；计数 = 自本步最近一次 escalation-answered 事件起的 escalation-invalid 条数（事件流推导，重启存活），达 DECLARATION_DEFAULTS.escalationInvalidLimit（3）→ 步 failed（reason=escalation-invalid-exhausted，计熔断）。缺省不校验（答复语义逐位不变——任意非空字符串照旧通过）。"
           },
           "outputs": {
             "type": "array",

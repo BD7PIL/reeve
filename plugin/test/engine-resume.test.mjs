@@ -251,7 +251,21 @@ console.log('0. 参数校验与分类口径')
     const j = createJournal({ storage: memStorage(), runId: `run-${state}`, now: manualClock() })
     for (const [id, from, to, payload] of walk) j.appendStepState(id, from, to, payload)
     const plan = resume({ runId: `run-${state}`, steps: [step('s')] }, j)
-    assert.deepEqual([[...plan.completed.keys()], plan.pending], [[], ['s']], `${state} → 未完成（pending）`)
+    assert.deepEqual([[...plan.completed.keys()], plan.pending, plan.skipped], [[], ['s'], []], `${state} → 未完成（pending）`)
+  }
+  // R2.3 第三桶：skipped 独立清点——不入 completed（无 result 可返还）也不入 pending
+  // （纯「不需要」，消费方按不重驱动处理）；三桶分账一次验全。
+  {
+    const j = createJournal({ storage: memStorage(), runId: 'run-skip-bucket', now: manualClock() })
+    j.appendStepState('s', null, 'declared')
+    j.appendStepState('s', 'declared', 'skipped', { reason: 'dep-skipped', via: 'cascade' })
+    j.appendStepState('d', null, 'declared')
+    j.appendStepState('d', 'declared', 'dispatching')
+    j.appendStepState('d', 'dispatching', 'running', { sessionId: 'sess_d' })
+    j.appendStepState('d', 'running', 'done', { result: { text: 'D' }, sessionId: 'sess_d' })
+    const plan = resume({ runId: 'run-skip-bucket', steps: [step('s'), step('t'), step('d')] }, j)
+    assert.deepEqual(plan.skipped, ['s'], 'skipped 步独立第三桶（声明序）')
+    assert.deepEqual([[...plan.completed.keys()], plan.pending], [['d'], ['t']], '三桶分账：completed=done / pending=未播种+在飞 / skipped 不入两者')
   }
   // done 的 result：payload 原样返还；无 payload 归一 {}；深拷贝隔离（改返还值不伤 journal/再取）。
   {
@@ -275,7 +289,7 @@ console.log('0. 参数校验与分类口径')
     j.appendStepState('s', 'running', 'done')
     assert.deepEqual(resume({ runId: 'run-bare', steps: [step('s')] }, j).completed.get('s'), {}, '无 payload 的 done 归一 {}')
   }
-  ok('参数校验 8 路 TypeError（声明/face/runId 守卫）+ 六个非 done 态全归 pending + payload 返还/归一/深拷贝隔离')
+  ok('参数校验 8 路 TypeError（声明/face/runId 守卫）+ 五个非 done/skipped 态全归 pending + skipped 第三桶（R2.3）+ payload 返还/归一/深拷贝隔离')
 }
 
 // ---- 1. T3.4-A：fault.abortAt 全步位（线性链逐位崩溃 → resume → 接线重跑）----

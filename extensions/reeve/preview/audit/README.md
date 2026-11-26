@@ -1,4 +1,4 @@
-# REEVE 面板 —— UI 断言审计（51 项 + 双语矩阵）
+# REEVE 面板 —— UI 断言审计（52 项 + 双语矩阵）
 
 > 由 `node extensions/reeve/scripts/audit.mjs --fixture` 生成截图与 `report.json`；本表是**逐项断言 + 人工结论**。
 > 改面板后必须重跑；图变了而结论没更新 = 没审。
@@ -46,6 +46,16 @@
 > 真宿主 OKLab 算过）。基线（改前渲染）与空态截图在 OpenCodeConfig 仓
 > `fixtures/evidence/ui-baseline/`；D 线终态截图在
 > `.zcode/plans/evidence/ui/`。
+>
+> R2.3 七桶（配插件 unreleased，2026-11-26）：journal 八态 + `skipped` 终态 → 视觉桶六→七
+> （runs.js 与 visualize.js 三张镜像表同步：STATE_BUCKETS / BUCKET_CLASS / BUCKET_CLASSDEFS，
+> bucketOf 未知回退 pending 不变）；摘要「步完成」计数改 done+skipped（跳过不算未完成，
+> 占满带 ok），run 内进度行仍只数 done（两个口径并存是设计）；i18n `estate.skipped`
+> 双词表。夹具对照：ci.json 增 `run-ci-skipped`（1 done + 2 skipped，与既有无 skipped run
+> 对照）；host-shim `runs-fourstate` 的 run-day-report 带一步 skipped、`runs-dag` 增 skipped
+> 叶子（DAG 断言查第七桶节点 + st-skipped classDef）、`runs-approval` 页捎带 skipped 声明
+> run（脚本路径无步状态机）。清单 51 → 52 项（52-runs-seven-skipped 新增）。52 项 zh 主套 +
+> 17 项 en 矩阵 `--fixture` 全绿（report 0 fail），46-52 逐张看图。
 
 | # | 项 | 结论（2026-10-23，0.1.13 双语 + 宿主式版式） |
 | --- | --- | --- |
@@ -94,12 +104,13 @@
 | 43 | `free-advanced-306` | ✅ 306px：偏好/禁用/白名单与数字字段单列可读 |
 | 44 | `gate-down-306` | ✅ 306px + 路由没起：红色徽标与横幅都不挤坏 |
 | 45 | `free-only-chain` | ✅ 免费池专用链 free-only（`[@free]`，0.1.15 新项）：整卡只有免费模型池行（自动 · 最多 3 个），无付费模型 |
-| 46 | `ledger-runs` | ✅ 引擎运行步卡（M2.5 新项 + D 线打磨后复跑）：摘要数字格 + 声明 run（步行 ×尝试数 + 状态徽标）、脚本 run（phase 时间线 chips：done 绿 / 尾段随 run 结果）、挂起 run（挂起徽标） |
-| 47 | `ledger-runs-dark` | ✅ 同上 · 深色：状态徽标走宿主 status token，可读不溢出 |
-| 48 | `runs-fourstate` | ✅ D1 四态一眼可辨（D 线新项）：run 卡状态左条绿/橙/红/琥珀 + 状态徽标实底化；失败步整行红染 + 左竖条；耗时（8.0m/3.0m/17.0m/45.0m）与重试（尝试 ×2/×3）可见。程序化断言（getComputedStyle，宿主 token）：四态徽标底色与左条两两可辨 + 对比度 ≥3 |
-| 49 | `runs-dag` | ✅ D2 DAG 视图：声明 steps+deps 菱形（fetch → clean → analyze+cross-check → report）按依赖深度分列，SVG 边连接，节点按视觉桶着色（done 绿 / running 橙 / declared 中性）+ mermaid 源可展开；脚本 run phase 时间线 collect → analyze → verify → publish（尾红随 failed） |
-| 50 | `runs-approval` | ✅ D3 workflow-script 审批卡：待审批徽标 + 脚本摘要 + 静态扫描命令集（3 条 mono chips）+ phase 列表（中性——还没跑不假着色）+ 分叉说明 2 条 + 扫描边界说明 |
-| 51 | `runs-fourstate-dark` | ✅ D1 · 深色：同一套程序化断言在宿主深色 token 下复跑通过；实底徽标（深字浅底）与左条四色可辨 |
+| 46 | `ledger-runs` | ✅ 引擎运行步卡（R2.3 后复跑，2026-11-26）：摘要数字格（步完成计 done+skipped → 6/10）+ 声明 run（步行 ×尝试数 + 状态徽标）、脚本 run（phase 时间线 chips）、挂起 run、收口含跳过 run（`run-ci-skipped`：1 done + 2 skipped → 已完成 1/3 + 已完成绿徽；已跳过中性徽标两枚） |
+| 47 | `ledger-runs-dark` | ✅ 同上 · 深色（R2.3 后复跑）：状态徽标走宿主 status token，已跳过徽标深色下可读不溢出 |
+| 48 | `runs-fourstate` | ✅ D1 四态一眼可辨（R2.3 后复跑）：run 卡状态左条绿/橙/红/琥珀 + 状态徽标实底化；失败步整行红染 + 左竖条；耗时（8.0m/3.0m/17.0m/45.0m）与重试（尝试 ×2/×3）可见；run-day-report 带 skipped 步 `archive-artifacts`（已完成 4/5 + 已完成绿徽——收口不要求全 done）。程序化断言：四态徽标底色与左条两两可辨 + 对比度 ≥3 |
+| 49 | `runs-dag` | ✅ D2 DAG 视图（R2.3 后复跑）：声明 steps+deps 菱形（fetch → clean → analyze+cross-check → report → archive）6 节点 6 边按依赖深度分列，SVG 边连接，节点按视觉桶着色（done 绿 / running 橙 / declared 中性 / **skipped 第七桶中性**）；mermaid 源可展开，断言查 `classDef st-skipped` 定义行与挂 class 的节点；脚本 run phase 时间线 collect → analyze → verify → publish（尾红随 failed）。最右列出帧 = wrap 横向滚动既有行为（改前 4 列同样裁剪，非回归） |
+| 50 | `runs-approval` | ✅ D3 workflow-script 审批卡（R2.3 后复跑）：待审批徽标 + 脚本摘要 + 静态扫描命令集（3 条 mono chips）+ phase 列表（中性——还没跑不假着色）+ 分叉说明 2 条 + 扫描边界说明；页下捎带 `run-comp-skipped` 声明 run（已完成 1/3 + 已跳过徽标——skipped 只在声明步上，脚本路径无步状态机） |
+| 51 | `runs-fourstate-dark` | ✅ D1 · 深色（R2.3 后复跑）：同一套程序化断言在宿主深色 token 下复跑通过；实底徽标（深字浅底）与左条四色可辨；run-day-report 的 skipped 步徽标深色可读 |
+| 52 | `runs-seven-skipped` | ✅ R2.3 七桶专项：`run-comp-skipped`（1 done + 2 skipped）——已跳过徽标中性独立可辨；摘要「步完成」3/3（done+skipped 占满带 ok），run 内进度行仍只数 done → 已完成 1/3（两个口径并存是设计）；左条绿 + run 级已完成徽标 |
 
 ## 复审方法
 
@@ -128,8 +139,8 @@
 ## 怎么重跑
 
 ```bash
-node extensions/reeve/scripts/audit.mjs --fixture --locale=zh-CN          # 主套（51 项）
-node extensions/reeve/scripts/audit.mjs --fixture --locale=en --suffix=-en --only 01,09,19,22,24,25,28,40,41,42,43,45,48,49,50,51
+node extensions/reeve/scripts/audit.mjs --fixture --locale=zh-CN          # 主套（52 项）
+node extensions/reeve/scripts/audit.mjs --fixture --locale=en --suffix=-en --only 01,09,19,22,24,25,28,40,41,42,43,45,48,49,50,51,52
 node extensions/reeve/scripts/audit.mjs --only 19                        # 单项
 node extensions/reeve/scripts/audit.mjs --strict-contrast                 # 3–4.5 也算失败
 node scripts/host-audit.mjs --app=openchamber-ui://app/index.html --cdp=http://127.0.0.1:9222

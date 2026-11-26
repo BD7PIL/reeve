@@ -101,13 +101,14 @@ const PLAN = [
   { id: '43-free-advanced-306', tab: 'chain', width: 306, note: '306px：免费模型池高级折叠（偏好/禁用/白名单）', steps: [clickSel('[data-section="free"] details.oc-advanced > summary'), { scrollSel: '[data-free="prefer"]', block: 'center' }], expect: [L('Preference order', '偏好顺序')] },
   { id: '44-gate-down-306', tab: 'chain', width: 306, scenario: 'gate-down', note: '306px + 路由没起：徽标与横幅都不挤坏', expect: [L('Router is not running', '路由未运行'), L('Router not ready', '路由未就绪')] },
   { id: '45-free-only-chain', tab: 'chain', note: '免费池专用链 free-only（[@free]）：整卡只有免费模型池行，没有付费模型', steps: [{ scrollSel: '[data-chain="free-only"]', block: 'center' }], expect: [L('Free pool', '免费模型池'), L('up to 3', '最多 3 个'), L('auto', '自动')] },
-  { id: '46-ledger-runs', tab: 'ledger', note: '引擎运行步卡：摘要数字格 + 声明/脚本/挂起三类运行 + 状态徽标', steps: [{ scrollSel: '[data-section="runs"]', block: 'start' }], expect: [L('Engine runs', '引擎运行'), 'run-ci-demo', 'fetch-source', 'report-writeup', L('2/5 done', '已完成 2/5'), L('Phases', '阶段：'), 'verify'] },
-  { id: '47-ledger-runs-dark', tab: 'ledger', theme: 'dark', note: '引擎运行步卡 · 深色', steps: [{ scrollSel: '[data-section="runs"]', block: 'start' }], expect: [L('Engine runs', '引擎运行'), 'run-ci-demo', 'await-human'] },
+  { id: '46-ledger-runs', tab: 'ledger', note: '引擎运行步卡：摘要数字格 + 声明/脚本/挂起三类运行 + R2.3 收口含跳过（run-ci-skipped：1 done + 2 skipped，摘要计 done+skipped，run 内进度行只数 done → 1/3）', steps: [{ scrollSel: '[data-section="runs"]', block: 'start' }], expect: [L('Engine runs', '引擎运行'), 'run-ci-demo', 'fetch-source', 'report-writeup', L('2/5 done', '已完成 2/5'), L('Phases', '阶段：'), 'verify', 'run-ci-skipped', 'deploy-canary', L('Skipped', '已跳过'), L('1/3 done', '已完成 1/3')] },
+  { id: '47-ledger-runs-dark', tab: 'ledger', theme: 'dark', note: '引擎运行步卡 · 深色（含 R2.3 skipped 步徽标）', steps: [{ scrollSel: '[data-section="runs"]', block: 'start' }], expect: [L('Engine runs', '引擎运行'), 'run-ci-demo', 'await-human', 'run-ci-skipped', L('Skipped', '已跳过')] },
   // ---- D 线（优化方案 v3「D」节；scenario 注入 engine.runs，夹具见 preview/host-shim.js）----
-  { id: '48-runs-fourstate', tab: 'ledger', scenario: 'runs-fourstate', assert: 'FOURSTATE', note: 'D1 四态一眼可辨：run 左条/状态徽标两两可辨 + 失败步突出 + 耗时/重试可见（程序化断言：宿主 token getComputedStyle 对比度）', steps: [{ scrollSel: '[data-section="runs"]', block: 'start' }], expect: ['run-day-report', 'run-live-sweep', 'run-night-audit', 'run-gate-apply', L('attempts ×3', '尝试 ×3'), '8.0m'] },
-  { id: '49-runs-dag', tab: 'ledger', scenario: 'runs-dag', assert: 'DAG', note: 'D2 DAG 视图：声明 steps+deps → 图（mermaid 源可展开）+ 脚本 phase 时间线，随状态着色', steps: [{ scrollSel: '[data-section="runs"]', block: 'start' }], expect: ['run-dag-weekly', 'run-script-pipeline', 'fetch-source', 'report-writeup', 'collect', 'publish', L('mermaid source', 'mermaid 源')] },
-  { id: '50-runs-approval', tab: 'ledger', scenario: 'runs-approval', assert: 'APPROVAL', note: 'D3 workflow-script 审批卡：脚本摘要 + 静态扫描命令集 + phase 列表 + 分叉说明', steps: [{ scrollSel: '[data-section="runs"]', block: 'start' }], expect: [L('Awaiting approval', '待审批'), L('Script summary', '脚本摘要'), L('Static-scan commands (3)', '静态扫描命令集（3）'), L('Branch notes', '分叉说明'), 'node scripts/write-report.mjs'] },
-  { id: '51-runs-fourstate-dark', tab: 'ledger', theme: 'dark', scenario: 'runs-fourstate', assert: 'FOURSTATE', note: 'D1 四态 · 深色：同一套程序化断言在宿主深色 token 下复跑', steps: [{ scrollSel: '[data-section="runs"]', block: 'start' }], expect: ['run-day-report', 'run-gate-apply', L('attempts ×3', '尝试 ×3')] },
+  { id: '48-runs-fourstate', tab: 'ledger', scenario: 'runs-fourstate', assert: 'FOURSTATE', note: 'D1 四态一眼可辨：run 左条/状态徽标两两可辨 + 失败步突出 + 耗时/重试可见（程序化断言：宿主 token getComputedStyle 对比度）+ R2.3：run-day-report 带一步 skipped（收口不要求全 done）', steps: [{ scrollSel: '[data-section="runs"]', block: 'start' }], expect: ['run-day-report', 'run-live-sweep', 'run-night-audit', 'run-gate-apply', L('attempts ×3', '尝试 ×3'), '8.0m', 'archive-artifacts', L('Skipped', '已跳过'), L('4/5 done', '已完成 4/5')] },
+  { id: '49-runs-dag', tab: 'ledger', scenario: 'runs-dag', assert: 'DAG', note: 'D2 DAG 视图：声明 steps+deps → 图（mermaid 源可展开，含 R2.3 skipped 叶子步 → 第七桶节点 + st-skipped classDef）+ 脚本 phase 时间线，随状态着色', steps: [{ scrollSel: '[data-section="runs"]', block: 'start' }], expect: ['run-dag-weekly', 'run-script-pipeline', 'fetch-source', 'report-writeup', 'archive-artifacts', 'collect', 'publish', L('mermaid source', 'mermaid 源')] },
+  { id: '50-runs-approval', tab: 'ledger', scenario: 'runs-approval', assert: 'APPROVAL', note: 'D3 workflow-script 审批卡：脚本摘要 + 静态扫描命令集 + phase 列表 + 分叉说明；页面捎带 R2.3 skipped 声明 run（脚本路径无步状态机，skipped 只在声明步上）', steps: [{ scrollSel: '[data-section="runs"]', block: 'start' }], expect: [L('Awaiting approval', '待审批'), L('Script summary', '脚本摘要'), L('Static-scan commands (3)', '静态扫描命令集（3）'), L('Branch notes', '分叉说明'), 'node scripts/write-report.mjs', 'run-comp-skipped', L('Skipped', '已跳过')] },
+  { id: '51-runs-fourstate-dark', tab: 'ledger', theme: 'dark', scenario: 'runs-fourstate', assert: 'FOURSTATE', note: 'D1 四态 · 深色：同一套程序化断言在宿主深色 token 下复跑（含 R2.3 skipped 步徽标）', steps: [{ scrollSel: '[data-section="runs"]', block: 'start' }], expect: ['run-day-report', 'run-gate-apply', L('attempts ×3', '尝试 ×3'), 'archive-artifacts', L('Skipped', '已跳过')] },
+  { id: '52-runs-seven-skipped', tab: 'ledger', scenario: 'runs-seven', note: 'R2.3 七桶：skipped 步徽标（已跳过）独立可辨 + 摘要计数 done+skipped 占满（1 done + 2 skipped → 格值 3/3 带 ok；run 内进度行仍只数 done → 1/3）', steps: [{ scrollSel: '[data-section="runs"]', block: 'start' }], expect: ['run-comp-skipped', 'probe-a', 'probe-b', 'cleanup', L('Skipped', '已跳过'), L('1/3 done', '已完成 1/3'), '3/3', L('Steps done', '步完成')] },
 ]
 
 const chrome = [
@@ -450,16 +451,21 @@ const ASSERT_JS = {
   const dag = document.querySelector('[data-run-dag]');
   if (!dag) { out.failures.push('DAG 容器缺失'); return out; }
   const nodes = dag.querySelectorAll('.oc-dag-node');
-  if (nodes.length !== 5) out.failures.push('DAG 节点数 ' + nodes.length + ' ≠ 5');
+  if (nodes.length !== 6) out.failures.push('DAG 节点数 ' + nodes.length + ' ≠ 6（R2.3 加了 skipped 叶子 archive-artifacts）');
   const edges = document.querySelectorAll('svg[data-dag-edges] path');
-  if (edges.length !== 5) {
+  if (edges.length !== 6) {
     const svgs = [...document.querySelectorAll('svg[data-dag-edges]')];
-    out.failures.push('DAG 边数 ' + edges.length + ' ≠ 5（图没画出来）[svg=' + svgs.length + ' connected=' + svgs.map((s) => s.isConnected + '/' + s.childElementCount + '/' + (s.getAttribute('width') ?? '-')).join(',') + ']');
+    out.failures.push('DAG 边数 ' + edges.length + ' ≠ 6（图没画出来）[svg=' + svgs.length + ' connected=' + svgs.map((s) => s.isConnected + '/' + s.childElementCount + '/' + (s.getAttribute('width') ?? '-')).join(',') + ']');
   }
   const buckets = [...new Set([...nodes].map((n) => n.getAttribute('data-bucket')))];
   if (buckets.length < 3) out.failures.push('节点状态桶少于 3 种（着色没生效）：' + buckets.join(','));
+  const skippedNodes = [...nodes].filter((n) => n.getAttribute('data-bucket') === 'skipped');
+  if (skippedNodes.length !== 1) out.failures.push('skipped 桶节点数 ' + skippedNodes.length + ' ≠ 1（R2.3 第七桶没画出来）');
+  if (!skippedNodes.some((n) => n.textContent.includes('archive-artifacts'))) out.failures.push('skipped 桶节点不是 archive-artifacts');
   const src = document.querySelector('[data-dag-source]');
   if (!src || !src.textContent.includes('flowchart LR') || !src.textContent.includes('-->')) out.failures.push('mermaid 源缺失或不完整');
+  if (src && !src.textContent.includes('classDef st-skipped')) out.failures.push('mermaid 源缺 st-skipped classDef（R2.3 第三张表没跟上）');
+  if (src && !src.textContent.includes('st-skipped')) out.failures.push('mermaid 源没有节点挂 st-skipped class');
   const chips = document.querySelectorAll('[data-run-phases]:not([data-approval]) .oc-phase');
   if (chips.length !== 4) out.failures.push('phase 时间线段数 ' + chips.length + ' ≠ 4');
   const tail = chips[chips.length - 1];

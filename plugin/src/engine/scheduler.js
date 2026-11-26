@@ -12,11 +12,14 @@
 // 跨项目过滤（§1）：事件 properties.locationDirectory 为非空字符串且 ≠ directory → 丢弃，
 // 不触碰 journal（deep-memory index.ts:180-186 同款；无 location 的 v1 形状放行）。
 //
-// 每步生命周期（journal 状态机 §3 + P4-E + P1.2）：declared → dispatching → running →
-// done | failed | blocked；dispatch 前先落盘 dispatching 再 driver.create（§1「attempt 先记账」）；
+// 每步生命周期（journal 状态机 §3 + P4-E + P1.2 + R2.3 八态）：declared → dispatching →
+// running → done | failed | blocked；派发前还可 declared→skipped（skip 级联②；run_if① 归 R2.2）；
+// dispatch 前先落盘 dispatching 再 driver.create（§1「attempt 先记账」）；
 // create 产物先 markEngineSession 再 running（级联守卫锚点先于一切轮询存在）。failed 一般即步
-// 终态：依赖闭包内未派步 declared→superseded（未派先废），调度器不自动重派——
-// failed→dispatching 重入边归 S5 ask.js（校验重派）与 S6 resume.js（mid-flight 恢复）。
+// 终态：失败级联按下游 trigger_rule 分流（R2.1 重评队列）——all-succeeded（缺省）下游
+// declared→superseded（未派先废），any-succeeded/all-done 下游留 declared 等 join；skip 级联
+// （R2.3②）：dep skipped 无失败在场 → all-succeeded 下游 skipped 递归；调度器不自动重派
+// failed 步——failed→dispatching 重入边归 S5 ask.js（校验重派）与 S6 resume.js（mid-flight 恢复）。
 // 唯一例外是 P1.2 窄域重试（见下）：schema/outputs 校验失败的 failed 步由主循环在 cooldown
 // 到期后自动重派（resumeRetries），其余 failed 步的语义一字不动。
 //
@@ -35,7 +38,7 @@
 //           与 driver.create/result 抛错（failDispatch/pollAll 既有终态路径）/ timeout
 //           （sweepTimeouts 终态，ask.js F6 同口径）/ output-over-limit 与 injection-over-limit
 //           （R.1 数据面两条确定性失败：上限是常量不是运行态，重试无意义）——一律不进重试环。尝试未耗尽前不触发
-//           supersedeDescendants、不计入 consecutiveFailures；耗尽那次 failed 才计入（可能触发
+//           重评队列（R2.1 终态到达 → dependent 重评）、不计入 consecutiveFailures；耗尽那次 failed 才计入（可能触发
 //           既有熔断——耗尽触发熔断时 run 终局 = blocked(reason=consecutive-failures)，步级
 //           payload 仍为 outputs-missing/schema-invalid）。熔断打断 pendingRetry = 停新派语义的
 //           自然延伸：blockedInfo 后 resumeRetries 不再派，收口时挂起步在 finish() 显示
@@ -80,14 +83,28 @@
 // P4-E escalation（escalation 选项，缺省不识别问句——E1 口径不变）：
 //   挂起 —— running 步的 done 产出是问句（escalation.js parseQuestion 口径）→ running→blocked
 //           （台账记 blocked，payload 带 question）+ journal 记 escalated 审计 + onEscalate 恰一次；
-//           依赖闭包内的未派步停在 declared（挂起：readySteps 要求 deps 全 done），无依赖的
+//           依赖闭包内的未派步停在 declared（挂起：join 三档未就绪——R2.1），无依赖的
 //           兄弟步照常派发与完成（只暂停依赖分支，兄弟继续——蓝图 §P4/T4.1）。blocked 步
 //           不吃超时兜底（问句可以等人），consecutiveFailures 不动（问句不是失败）。
 //   恢复 —— answerFor（非阻塞，同步拉）每轮醒来对每个挂起步拉一次；拿到答复（Q3 契约：
-//           非空字符串旧形状按 source='unknown' 归一，或 {answer, operator?, source?} 对象，
-//           归一见 escalation.js normalizeAnswer）→ journal 记 escalation-answered（payload 带
-//           answer/operator/source）→ blocked→dispatching（P4-E 恢复重入边）→ 以
-//           escalationPrompt(原 prompt, 问句, 答复) 重派新会话（超时窗口随 lastDispatchAt 重开）。
+//           非空字符串旧形状按 source='unknown' 归一（E1.2：全词 REJECT 大小写不敏感 =
+//           兼容面拒绝），或 {answer, operator?, source?, reject?} 对象，归一见 escalation.js
+//           normalizeAnswer）→ 插入顺序写死（E1.1，critic A3）：REJECT 判定（E1.2 两级任一：
+//           结构化 reject:true 为主、文本保留字降级为兼容；先于 schema 校验——「REJECT」不是
+//           合法 JSON，无优先级则配了 schema 的步永远拒绝不了）→ answer_schema
+//           校验（E1.1：步级可选 answer_schema，答复文本须合法 JSON 且过 declaration.js
+//           validateValue——judgeStepOutput 同口径）→ **通过才** journal 记 escalation-answered
+//           （payload 带 answer/operator/source）→ pendingQuestions.delete → blocked→dispatching
+//           以 escalationPrompt(原 prompt, 问句, 答复) 重派新会话（超时窗口随 lastDispatchAt
+//           重开）。不过 → **只** journal 记 escalation-invalid（payload = 截断摘要：首错路径
+//           ≤4 段每段 ≤32 字符 + 错误类别，不复述值/键名——A11；escalation-answered 不落、
+//           挂起档不删、不重派——escalated 事件保持未配对，salvage 六码 2 不漂 3）。
+//           invalid 计数（critic A4）= 自本步最近一次 escalation-answered 事件起的
+//           escalation-invalid 条数（escalation.js escalationInvalidCount 从事件流推导——重启
+//           天然不丢）；同 (question, answer) 重复答复不记事件不计数（防 200ms sweep×3=600ms
+//           假耗尽）；成功答复即清零。达 DECLARATION_DEFAULTS.escalationInvalidLimit（3）→
+//           blocked→failed（stamp escalation-invalid-exhausted，journal 同名事件销挂起档），
+//           走 terminalFailure 既有链（下游按 trigger_rule 级联 + 计熔断）。
 //           answerFor 抛错/返未答形状（null/空串/垃圾）→ 本轮不恢复，下轮再拉（监听方异常吞掉，广播同款）。
 //           配了 answerFor 的 run 由调用方保证最终答复——问句未答且其余步全收时 run 保持
 //           在飞等待（挂起语义）；无 answerFor（notify-only）且只剩挂起步 → run 终局
@@ -110,9 +127,10 @@
 //           runId/title 锚点保持原 run（REEVE-E1 <runId> 不因交接改变）。审计：journal 记
 //           hole 事件（五类清单），run 广播 hole，result.hole 回流最近一次交接摘要。
 //
-// run 级终态（§3）：
-//   completed —— 全步 done；
-//   failed    —— 有步终态 failed/superseded 但未触熔断；
+// run 级终态（§3 + R2.3）：
+//   completed —— 全步 done 或 skipped（skipped 链 = 纯「不需要」：skip 级联/耗尽跳过不触发
+//                failed 收口，run 仍 completed）；
+//   failed    —— 有步终态 failed/superseded 但未触熔断（skipped 不计入失败判据）；
 //   blocked   —— journal fail-closed（reason=journal-not-ok）/ escalation 挂起未答
 //                （reason=escalation-pending，P4-E）/ 连续失败熔断（reason=consecutive-failures，
 //                RUN_FAILURE_LIMIT 默认 3，任一步成功清零；journal 记 run-blocked 事件）。
@@ -138,11 +156,13 @@
 import { Admission } from '../concurrency.js'
 import { retryPrompt } from './ask.js'
 import { DECLARATION_DEFAULTS, validateDeclaration, validateValue } from './declaration.js'
-import { escalationPrompt, normalizeAnswer, parseQuestion } from './escalation.js'
+import { engineRuns as defaultRunsRegistry } from './runs-registry.js'
+import { escalationInvalidCount, escalationPrompt, normalizeAnswer, parseQuestion } from './escalation.js'
 import { assertDriverFace } from './driver.js'
 import { DEFAULT_FS_FACE, FS_FACE_FNS } from './fs-face.js'
 import { classifyHole } from './hole.js'
 import { STEP_OUTPUT_LIMIT_BYTES, renderPrompt, scanTemplate } from './prompt-render.js'
+import { evaluateRunIf, parseRunIf } from './run-if.js'
 
 /** run 级连续失败熔断上限（§1：默认 3，任一步成功清零）。 */
 export const RUN_FAILURE_LIMIT = 3
@@ -157,7 +177,7 @@ export const RETRY_COOLDOWN_MS = 30_000
 /** P1.2 可重试失败 reason 域（窄域：仅两类校验失败；结构性/timeout 保持既有终态语义，不进重试环）。 */
 export const RETRYABLE_REASONS = Object.freeze(['outputs-missing', 'schema-invalid'])
 
-const TERMINAL_STATES = Object.freeze(['done', 'failed', 'superseded'])
+const TERMINAL_STATES = Object.freeze(['done', 'failed', 'superseded', 'skipped'])
 const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
 const codeError = (code, message) => {
   const e = new Error(message)
@@ -203,11 +223,16 @@ function isForeignEvent(event, directory) {
  *   - escalation: { onEscalate?, answerFor? }——P4-E（缺省 = 不识别问句产出，E1 口径不变）。
  *       onEscalate(record)：问句挂起时恰一次（record = { kind:'escalation', runId, stepId,
  *         sessionId, question, output, attempt, at }）；抛错只吞掉（blocked 已落盘，面板自负责）。
- *       answerFor(record) => 非空字符串 | { answer, operator?, source? } | null|undefined：
- *         非阻塞答复源，每轮醒来对每个挂起步拉一次（escalation.js normalizeAnswer 归一）；
+ *       answerFor(record) => 非空字符串 | { answer, operator?, source?, reject? } | null|undefined：
+ *         非阻塞答复源，每轮醒来对每个挂起步拉一次（escalation.js normalizeAnswer 归一，E1.2：
+ *         answer trim 后非空才收；纯字符串全词 REJECT 大小写不敏感 = 兼容面拒绝；对象形状
+ *         reject:true = 结构化拒绝主通道，正当数据恰为 "REJECT" 不误触）；
  *         非空字符串旧形状按 source='unknown' 兼容（现 TypeError 硬校验不破）；对象形状的
  *         source ∈ harness/api/panel 落 escalation-answered payload（Q3 来源归档，operator
- *         非空字符串才收）；抛错/其他形状本轮跳过。
+ *         非空字符串才收）；抛错/其他形状本轮跳过。步级 answer_schema（E1.1）在答复通过时
+ *         先行校验（REJECT 判定在其之前，E1.2）：不过只记 escalation-invalid（重答上限
+ *         DECLARATION_DEFAULTS.escalationInvalidLimit，耗尽 → 步 failed 计熔断），详见
+ *         resumeEscalations 头注。
  *   - hole: { pull? }——P4-H 运行中交接（缺省不拉取）。pull() => 新声明对象 | null|undefined：
  *       每轮 loop-top 非阻塞拉一次；同一对象引用不重复应用，pull 抛错本轮吞掉；返回的新声明
  *       须过 validateDeclaration 且 runId 同 run（否则 TypeError，run promise 拒绝——程序错误）。
@@ -217,9 +242,16 @@ function isForeignEvent(event, directory) {
  *       cooldownMs ≥0 整数（0 = 立即重派）。
  *   - fs:     { existsSync, statSync, homedir }——P1.2 outputs 盘上检查与 ~/ 展开的 fs 面
  *       （缺省 DEFAULT_FS_FACE；测试/fault 注假 fs——scheduler 自身零内建依赖）。
+ *   - engineRuns: W1.1 注册表实例（runs-registry.js createRunsRegistry 产物或同形状）——run
+ *       启动/步迁移/run 终局三点记账（steps 含声明读的 deps/description）。缺省 = 模块单例
+ *       engineRuns（生产零接线成本）；显式传 null = 关闭记账（测试/嵌入隔离用）。记账是视图
+ *       面：异常全 swallow，绝不影响 run 本身（journal 是唯一真相）。
  * @returns {Promise<{status:'completed'|'failed'|'blocked', runId, at, reason?, journal?,
- *                     escalation?: {stepId, question}[], hole?,
- *                     steps, completed: string[], failed: string[], superseded: string[], pending: string[]}>}
+ *                     escalation?: {stepId, question}[], hole?, rejected?: string[],
+ *                     steps, completed: string[], failed: string[], superseded: string[],
+ *                     skipped: string[], pending: string[]}>}
+ *   （R2.3：skipped 桶列出 skip 级联/耗尽/续跑现场的跳过步；skipped 是终态，不入 pending，
+ *   也不触发 failed 收口。）
  *   steps[id] 对 cooldown 挂起中的校验失败步（journal 态 failed、重试待派）带
  *   retryPending: 'failed(retry-pending, attempt N/M, cooldown 剩 Xs)'（P1.2 第 9 条报告形状）。
  *   reason ∈ journal-not-ok | escalation-pending | consecutive-failures（escalation-pending
@@ -230,13 +262,32 @@ function isForeignEvent(event, directory) {
  * @throws {Error&{code:E1_ENGINE_NOT_FRESH}} journal 带 mid-flight 步（非 declared/done）
  */
 export async function run(declaration, opts = {}) {
-  const { journal, driver, cap, fault = null, onEvent, now, events, directory, escalation, hole, retry, fs } = opts ?? {}
+  const { journal, driver, cap, fault = null, onEvent, now, events, directory, escalation, hole, retry, fs, engineRuns: runsRegistry } = opts ?? {}
+
+  // ---- W1.1 注册表记账（视图面，缺省模块单例；显式 null 关掉——测试/嵌入不想留进程内账）----
+  // 注册表只是视图：任何记账失败都不回滚引擎事实（runs-registry.js 头注同哲学），track swallow。
+  const registry = runsRegistry === undefined ? defaultRunsRegistry : runsRegistry
+  const track = (fn) => {
+    if (!registry) return
+    try {
+      fn()
+    } catch {
+      /* 视图异常不拖 run：journal 是唯一真相，注册表炸了照跑 */
+    }
+  }
 
   // ---- 参数校验（程序错误 = TypeError，fail-fast；语义性失败走返回值，与 journal 分轨同哲学）----
   const verdict = validateDeclaration(declaration)
   if (!verdict.ok) throw new TypeError(`run: declaration 不合法：\n  ${verdict.errors.join('\n  ')}`)
+  // R2.5 落点1：平凡声明经济门禁——run 启动校验通过后 console.warn 恰一次（advisory 不阻跑：
+  // 单步 + hole/escalation/门禁是合法场景）。警告只走 console（stderr），不进 journal/事件面/
+  // engine.runs 注册表；pgate/resume/amend/validateStep 路径不打印（validateStep 单步是常态
+  // 必不警；amend 校验旧声明豁免）；dry-run 判读行归批次 C 的 D1.1（取同一 warnings 原料）。
+  if (verdict.warnings.length > 0) console.warn(`[reeve run] ${verdict.warnings.join(' ')}`)
   const runId = declaration.runId
-  for (const face of ['appendStepState', 'recordEvent', 'markEngineSession', 'getStepState', 'listSteps', 'status']) {
+  // listEvents（E1.1）：escalation-invalid 计数的事件流读数——计数从盘上事件推导（重启存活），
+  // 不是内存累加（critic A4；纯推导函数在 escalation.js）。
+  for (const face of ['appendStepState', 'recordEvent', 'markEngineSession', 'getStepState', 'listSteps', 'listEvents', 'status']) {
     if (typeof journal?.[face] !== 'function') throw new TypeError(`run: journal 缺 face ${face}（createJournal 产物）`)
   }
   assertDriverFace(driver, 'run: driver')
@@ -318,7 +369,7 @@ export async function run(declaration, opts = {}) {
   const releaseFns = new Map() // stepId → cap 槽位释放函数
   const claimed = new Set() // dispatchTask 在飞（含 cap 排队）的步——防同轮双派
   let stepsById = new Map(declaration.steps.map((s) => [s.stepId, s])) // 活跃计划步表（P4-H 交接后重建）
-  let dependents = new Map() // dep → [stepId...]（supersede 闭包用；P4-H 交接后重建）
+  let dependents = new Map() // dep → [stepId...]（终态重评队列用；P4-H 交接后重建）
   /** 重建活跃计划图（初始化与 P4-H 交接共用；declaration 绑定原地换成合并计划）。 */
   const rebuildPlan = (steps) => {
     stepsById = new Map(steps.map((s) => [s.stepId, s]))
@@ -329,6 +380,14 @@ export async function run(declaration, opts = {}) {
   }
   rebuildPlan(declaration.steps)
   const pendingQuestions = new Map() // P4-E：stepId → escalation record（本 run 挂起中的问句档）
+  // E1.1：stepId → 最近一次**已记账** invalid 答复的 (question,answer) 去重键——answerFor 每轮
+  // sweep 重拉同一答复时不重复记 escalation-invalid（防 200ms sweep×3=600ms 假耗尽）。同
+  // (question, answer) 不记事件不计数（蓝图 §2 E1.1）；换新答复立即记账；成功答复/耗尽终局
+  // 即删档（换问句后键天然不同，无跨问句误抑制）。
+  const lastInvalidKey = new Map()
+  // E1.2：operator 拒绝终局的步（rejected-by-operator）——finish 的 rejected 桶（记拒绝源头
+  // stepId，声明序）；failed 是终态无出边，resume/matchAmend 只认 done，结构上不复活。
+  const rejectedSteps = new Set()
   // P1.2：stepId → { reason, errors, missing, attempt, maxAttempts, failedAt }——cooldown 挂起的
   // 校验失败步（journal 态仍 failed，调度器视其非终态；收口前提含 pendingRetry 为空）。
   const pendingRetry = new Map()
@@ -342,6 +401,9 @@ export async function run(declaration, opts = {}) {
   const move = (stepId, from, to, payload) => {
     const r = journal.appendStepState(stepId, from, to, payload)
     if (!r.ok) halted = { reason: 'journal-not-ok' }
+    // W1.1：先落盘再记账（journal 成功才进注册表；播种期的 move 在 begin 之前——未知 runId
+    // 被注册表 no-op 掉，begin 会以盘上真值重建全表）。
+    if (r.ok) track(() => registry.recordStep(runId, { stepId, state: to, attempts: r.attempts, at: r.at }))
     return r.ok ? r : null
   }
   const note = (type, payload) => {
@@ -359,13 +421,13 @@ export async function run(declaration, opts = {}) {
     }
   }
 
-  // ---- 预扫：done/declared 可接（done 零 driver 调用——resume 友好），mid-flight 拒（归 S6）----
+  // ---- 预扫：done/skipped/declared 可接（done/skipped 零 driver 调用——resume 友好），mid-flight 拒（归 S6）----
   for (const s of declaration.steps) {
     const known = journal.getStepState(s.stepId)
     const st = known ? known.state : null
     state.set(s.stepId, st)
-    if (st !== null && st !== 'done' && st !== 'declared') {
-      throw codeError(NOT_FRESH_CODE, `run: journal 里步 "${s.stepId}" 已处于 ${st}——S4 调度器只接全新 run 或「declared/done」续跑；mid-flight 恢复归 S6 resume.js`)
+    if (st !== null && st !== 'done' && st !== 'declared' && st !== 'skipped') {
+      throw codeError(NOT_FRESH_CODE, `run: journal 里步 "${s.stepId}" 已处于 ${st}——S4 调度器只接全新 run 或「declared/done/skipped」续跑；mid-flight 恢复归 S6 resume.js`)
     }
     if (st === 'done') {
       // 历史尾条 payload 里回收上次的 sessionId/text（纯盘上读数，零 driver 调用）
@@ -383,6 +445,24 @@ export async function run(declaration, opts = {}) {
     state.set(s.stepId, 'declared')
   }
 
+  // ---- W1.1：run 启动记账（预扫/播种都活着才记——NOT_FRESH 抛错与播种 fail-closed 不留幽灵
+  // running 条目）。步骤元数据从声明读（deps/description——面板步卡与 DAG 视图的人话面）；
+  // 续跑现场把盘上已终态步（done/skipped）与 attempts 一并带入，注册表即真实进度。
+  track(() =>
+    registry.begin({
+      runId,
+      kind: 'declaration',
+      at: nowFn(),
+      steps: declaration.steps.map((s) => ({
+        stepId: s.stepId,
+        state: state.get(s.stepId) ?? 'declared',
+        attempts: journal.getStepState(s.stepId)?.attempts ?? 0,
+        deps: Array.isArray(s.deps) ? s.deps : [],
+        description: s.description,
+      })),
+    }),
+  )
+
   // ---- dispatch（§1：先落盘 dispatching 再 create；create 产物先 markEngineSession 再 running）----
   const createArgs = (step) => ({
     title: `REEVE-E1 ${runId} ${step.stepId}`, // §2-1 锚点：title 前缀 REEVE-E1 <runId>（+stepId 保唯一）
@@ -397,19 +477,89 @@ export async function run(declaration, opts = {}) {
     releaseSlot(stepId)
     consecutiveFailures = 0 // §1：任一步成功清零
     emit('step-done', { stepId, ...(sessionOf.has(stepId) ? { sessionId: sessionOf.get(stepId) } : {}) })
+    reevaluateDependents(stepId) // R2.1：终态到达单入口（done 到达的 join 归 dispatchReady；入队为 no-op 但保单入口形状）
   }
 
-  const supersedeDescendants = (rootStepId) => {
+  /**
+   * R2.1/R2.3 终态到达 → dependent 重评队列（单入口；替代无条件作废全部下游的旧 supersedeDescendants
+   * ——三档 join 在旧失败级联下是死代码）。终态到达（done/failed/级联 superseded/skipped）把
+   * 直接 dependents 入队，逐个按其 trigger_rule 分流（判据只看当前镜像态，done 的 join 归
+   * dispatchReady）：
+   *   失败在场（写死 = 该 dependent 的**直接 deps 集含 failed/superseded**，不看整链历史）——
+   *     all-succeeded（缺省）→ superseded（payload/事件 via 沿级联根传递，现行为逐位维持）；
+   *     any-succeeded → 不废，留 declared 等 join（其余前驱继续跑，不取消）；
+   *     all-done → 不废，全 deps ∈ 终态（skipped 同列）即 join-ready（补偿载体 R2.4）。
+   *   skip 级联②（有 dep skipped 且无失败在场——纯「不需要」）→ all-succeeded 下游 skipped
+   *     递归（skipped 无出边，该步 join 永不可达；skipped 链不算失败，run 仍可 completed）。
+   *   any-succeeded 耗尽③（全 deps 终态且无 done——join 永不可达）：全 skipped → skipped；
+   *     失败在场 → superseded（R2.1 起现行为）。
+   * skipped 生产者恰三（蓝图 R2.3）：①run_if 求值 false（R2.2 落地，via=run-if）；②本处级联
+   * （via=cascade）；③本处耗尽（via=any-succeeded-exhausted）。事件负载对称现例
+   * emit('skipped', { stepId, via })，事件 via ∈ run-if | cascade | any-succeeded-exhausted。
+   * 守卫（advisor 指名）：`!claimed.has(id)` 镜像旧 :406——cap 闸门悬挂窗（void dispatchStep 后
+   * await 期间 claimed 已持）内不得把 claimed 步写成终态；非 declared（已派/已终态）同样跳过。
+   */
+  const reevaluateDependents = (rootStepId) => {
     const queue = [...(dependents.get(rootStepId) ?? [])]
     while (queue.length > 0) {
       const id = queue.shift()
-      if (state.get(id) !== 'declared' || claimed.has(id)) continue
-      if (!move(id, 'declared', 'superseded', { reason: 'dep-failed', via: rootStepId })) return // halted
-      state.set(id, 'superseded')
-      emit('superseded', { stepId: id, via: rootStepId })
+      if (state.get(id) !== 'declared' || claimed.has(id)) continue // 守卫：悬挂窗/非 declared 不动
+      const step = stepsById.get(id)
+      const rule = step?.trigger_rule ?? DECLARATION_DEFAULTS.triggerRule
+      const deps = step?.deps ?? []
+      const failedDep = deps.find((d) => {
+        const st = state.get(d)
+        return st === 'failed' || st === 'superseded'
+      })
+      if (rule === 'any-succeeded') {
+        // 失败在场不废：≥1 dep done 即 join-ready（dispatchReady 派）。只有全 deps 终态且无
+        // done 的耗尽场才收敛终态（此时 join 永不可达，不收敛则 run 永不收口）：全 skipped
+        // （纯不需要，无失败在场）→ skipped③；失败在场 → superseded③（R2.1 起现行为）。
+        const depStates = deps.map((d) => state.get(d))
+        const exhausted = depStates.length > 0 && !depStates.includes('done') && depStates.every((st) => TERMINAL_STATES.includes(st))
+        if (!exhausted) continue
+        if (failedDep !== undefined) {
+          if (!move(id, 'declared', 'superseded', { reason: 'any-succeeded-exhausted', via: failedDep ?? rootStepId })) return // halted
+          state.set(id, 'superseded')
+          emit('superseded', { stepId: id, via: failedDep ?? rootStepId })
+        } else {
+          if (!move(id, 'declared', 'skipped', { reason: 'any-succeeded-exhausted', via: 'any-succeeded-exhausted' })) return // halted
+          state.set(id, 'skipped')
+          emit('skipped', { stepId: id, via: 'any-succeeded-exhausted' })
+        }
+        queue.push(...(dependents.get(id) ?? []))
+        continue
+      }
+      if (rule === 'all-done') continue // 失败在场不废：全 deps ∈ 终态（含 skipped）即 join-ready（补偿载体 R2.4）
+      // all-succeeded（缺省）：失败在场 → 未派先废 superseded（现行为）；无失败在场而有 skipped
+      // dep → skip 级联② skipped（递归）；两者皆无 → 等 join（全 done 归 dispatchReady）。
+      if (failedDep !== undefined) {
+        if (!move(id, 'declared', 'superseded', { reason: 'dep-failed', via: rootStepId })) return // halted
+        state.set(id, 'superseded')
+        emit('superseded', { stepId: id, via: rootStepId })
+      } else if (deps.some((d) => state.get(d) === 'skipped')) {
+        if (!move(id, 'declared', 'skipped', { reason: 'dep-skipped', via: 'cascade' })) return // halted
+        state.set(id, 'skipped')
+        emit('skipped', { stepId: id, via: 'cascade' })
+      } else {
+        continue
+      }
       queue.push(...(dependents.get(id) ?? []))
     }
   }
+
+  // ---- R2.3 A1 修复（重启/hole 交接收敛）：预扫末尾把全部已终态步种子进 dependent 重评队列 ----
+  // journal 续跑现场可能已有 A=skipped（或 done/superseded 级联源）而 B(deps:[A]) declared——
+  // 不播种则 B 永不被重评（skip/失败级联不触发、终态上游不轮询）、run 挂死且旧验收抓不到。
+  // done 到达的入队是 no-op（join 归 dispatchReady），播种它只为单入口形状统一；重评只看当前
+  // 镜像态与当前计划的 trigger_rule，幂等。hole 新增步播种后同样重播种（applyHole 尾调本函数）。
+  const seedTerminalIntoReevaluation = () => {
+    for (const s of declaration.steps) {
+      const st = state.get(s.stepId)
+      if (st !== null && TERMINAL_STATES.includes(st)) reevaluateDependents(s.stepId)
+    }
+  }
+  seedTerminalIntoReevaluation()
 
   const terminalFailure = (step, payload, type) => {
     const stepId = step.stepId
@@ -418,7 +568,7 @@ export async function run(declaration, opts = {}) {
     consecutiveFailures += 1
     // 本步的 failed 写已在调用方落盘；先广播本步，再广播它连带的下游作废（各自的写各自先落盘）
     emit(type, { stepId, ...(sessionOf.has(stepId) ? { sessionId: sessionOf.get(stepId) } : {}), detail: payload })
-    supersedeDescendants(stepId)
+    reevaluateDependents(stepId)
     if (halted) return
     if (consecutiveFailures >= RUN_FAILURE_LIMIT && !blockedInfo) {
       const info = { trigger: 'consecutive-failures', failures: consecutiveFailures, lastStep: stepId }
@@ -490,6 +640,56 @@ export async function run(declaration, opts = {}) {
       if (missing.length > 0) return { fail: { reason: 'outputs-missing', missing, attempt } }
     }
     return { output }
+  }
+
+  // ---- E1.1：escalation 答复 schema 校验（answer_schema 在场时）+ invalid 摘要截断 ----
+
+  /**
+   * 首错摘要（A11 payload 截断纪律）：validateValue 的错误串不复述进 journal——walkSchema 的
+   * 错误串会回显整数值/键名（「必须是整数（得到 42.5）」「未知字段 "<长键名>"」），escalation-invalid
+   * payload 只吃「首错路径 + 错误类别」。路径截断 ≤4 段每段 ≤32 字符；类别表逐前缀镜像
+   * declaration.js walkSchema 的消息形状（单一事实来源在彼处，前缀序即判定序；不匹配的
+   * 兜底 'invalid'）。缺路径（如答复非 JSON）→ path: null。
+   */
+  const truncateErrorPath = (rawPath) => {
+    if (typeof rawPath !== 'string' || rawPath.length === 0) return null
+    return rawPath
+      .split('.')
+      .slice(0, 4)
+      .map((seg) => (seg.length > 32 ? seg.slice(0, 32) : seg))
+      .join('.')
+  }
+  const summarizeFirstError = (message) => {
+    const sep = typeof message === 'string' ? message.indexOf(': ') : -1
+    const rest = sep === -1 ? String(message) : message.slice(sep + 2)
+    let category = 'invalid'
+    if (rest.startsWith('缺失必填字段')) category = 'missing-required'
+    else if (rest.startsWith('未知字段')) category = 'unknown-field'
+    else if (rest.startsWith('必须是')) category = 'type-mismatch'
+    else if (rest.startsWith('长度')) category = 'length-out-of-range'
+    else if (rest.startsWith('不能为空')) category = 'empty'
+    else if (rest.startsWith('必须 ≥')) category = 'below-minimum'
+    return { path: truncateErrorPath(sep === -1 ? '' : message.slice(0, sep)), category }
+  }
+
+  /**
+   * 答复校验（E1.1，judgeStepOutput 同口径的 parse→validate 两段；validateValue 复用——
+   * 与 step.schema 同一 walkSchema 子集）。通过 → { ok:true }；不过 → { ok:false, path,
+   * category }（path/category 已按 A11 截断，journal 只吃这对摘要 + stepId，原文永不落盘）。
+   */
+  const judgeEscalationAnswer = (step, answerText) => {
+    let parsed
+    try {
+      parsed = JSON.parse(answerText)
+    } catch {
+      return { ok: false, path: null, category: 'not-json' }
+    }
+    const v = validateValue(parsed, step.answer_schema, '答复')
+    if (!v.ok) {
+      const { path, category } = summarizeFirstError(v.errors[0]) // 首错——多错不逐条回显
+      return { ok: false, path, category }
+    }
+    return { ok: true }
   }
 
   /**
@@ -660,14 +860,57 @@ export async function run(declaration, opts = {}) {
     emit('dispatch', { stepId, sessionId })
   }
 
-  const readySteps = () =>
-    declaration.steps.filter(
-      (s) => state.get(s.stepId) === 'declared' && !claimed.has(s.stepId) && s.deps.every((d) => state.get(d) === 'done'),
-    )
+  // R2.1/R2.3 join 三档（对直接 deps；缺省 all-succeeded 逐位 = 旧行为）：
+  //   all-succeeded  全 deps done → join-ready（skipped dep 永不 done——由 skip 级联② 收口）；
+  //   any-succeeded  ≥1 dep done 即 join-ready（其余前驱继续跑，不取消）；
+  //   all-done       全 deps ∈ 终态即 join-ready（无论成败——补偿载体 R2.4；skipped 自 R2.3
+  //                  起同列 TERMINAL_STATES）。
+  const joinReady = (step) => {
+    const rule = step.trigger_rule ?? DECLARATION_DEFAULTS.triggerRule
+    const depStates = step.deps.map((d) => state.get(d))
+    if (rule === 'any-succeeded') return depStates.includes('done')
+    if (rule === 'all-done') return depStates.every((st) => TERMINAL_STATES.includes(st))
+    return depStates.every((st) => st === 'done') // all-succeeded（缺省）
+  }
+  const readySteps = () => declaration.steps.filter((s) => state.get(s.stepId) === 'declared' && !claimed.has(s.stepId) && joinReady(s))
+
+  // ---- R2.2 run_if 条件执行 ----
+  // 求值时机 = join-ready（readySteps 已滤）且**求值前置条件满足**（全部引用步已终态）——
+  // 未满足 → 'wait'：步停 declared 延迟求值（**非终态引用 ≠ false**），每轮 loop-top 的
+  // dispatchReady 重查（事件与兜底 sweep 都会驱动，收敛性由主循环保证）。前置满足才真正求值：
+  // true → 'dispatch'；false → 'skip'（declared→skipped，via=run-if，级联走重评队列）。
+  // AST 按步对象缓存（WeakMap）——hole 交接的 changed 步是新对象，新表达式自然重解析；
+  // 编译门（validateDeclaration/hole 交接校验）保证运行期解析不可能失败，此处失败即程序错误。
+  const runIfAstCache = new WeakMap()
+  const runIfVerdict = (step) => {
+    let parsed = runIfAstCache.get(step)
+    if (parsed === undefined) {
+      parsed = parseRunIf(step.run_if)
+      if (!parsed.ok) throw codeError('E1_ENGINE_BAD_RUNIF', `run: 步 "${step.stepId}" 的 run_if 运行期解析失败（编译门漏放）：${parsed.errors.join('；')}`)
+      runIfAstCache.set(step, parsed)
+    }
+    for (const ref of parsed.refs) {
+      if (!TERMINAL_STATES.includes(state.get(ref.stepId) ?? null)) return 'wait' // 延迟求值，不是 false
+    }
+    return evaluateRunIf(parsed.ast, (id) => state.get(id) ?? null) ? 'dispatch' : 'skip'
+  }
 
   const dispatchReady = () => {
     if (blockedInfo || halted) return // 熔断后只排干在飞，不再派新（含 P4-E 恢复派发）
     for (const step of readySteps()) {
+      // R2.2：join-ready 后先过 run_if——false → skipped（emit via=run-if）+ skipped 级联
+      // （真值表行 15「字面假→skipped+级联」）；wait → 本轮不派不跳，留在 declared。
+      if (step.run_if !== undefined) {
+        const verdict = runIfVerdict(step)
+        if (verdict === 'wait') continue
+        if (verdict === 'skip') {
+          if (!move(step.stepId, 'declared', 'skipped', { reason: 'run-if-false', via: 'run-if' })) return // halted
+          state.set(step.stepId, 'skipped')
+          emit('skipped', { stepId: step.stepId, via: 'run-if' })
+          reevaluateDependents(step.stepId) // skip 级联②：下游按 trigger_rule 收敛
+          continue
+        }
+      }
       if (abortAt?.includes(step.stepId)) {
         // §6 abortAt：dispatching 落盘之后、create 之前崩（「先记账后崩」现场；不等待其他在飞任务）
         if (!move(step.stepId, 'declared', 'dispatching')) return
@@ -712,9 +955,26 @@ export async function run(declaration, opts = {}) {
   /**
    * 答复驱动的恢复：每个挂起步每轮醒来拉一次 answerFor（非阻塞；不配 answerFor 则永不恢复，
    * 挂起步留在 blocked）。答复形状由 escalation.js normalizeAnswer 归一（Q3：非空字符串旧形状
-   * 按 {operator:null, source:'unknown'} 兼容；或 {answer, operator?, source?} 对象）→
-   * 先记 escalation-answered 台账（payload 带 answer/operator/source）再开恢复迁移
-   * （先落盘再动作），escalationPrompt 组装重派——新会话新超时窗口（lastDispatchAt 刷新）。
+   * 按 {operator:null, source:'unknown'} 兼容；或 {answer, operator?, source?} 对象）。
+   *
+   * 插入顺序写死（E1.1，critic A3——顺序错则六码漂移 + 重答通道死亡）：
+   *   REJECT 判定（E1.2 两级任一：结构化 normalizeAnswer 的 reject:true 为主通道；文本保留字
+   *     ESCALATION_REJECT_KEYWORD 大小写不敏感整词降级为纯字符串兼容面。判定在 answer_schema
+   *     校验**之前**——「REJECT」不是合法 JSON，无优先级则配了 schema 的步永远拒绝不了。
+   *     拒绝语义：escalation-answered（payload 增 reject:true）→ blocked→failed（stamp
+   *     rejected-by-operator）→ **不计熔断**（专用终局路径不走 terminalFailure 的
+   *     consecutiveFailures+1）→ pendingQuestions.delete 显式清理 → 下游按 trigger_rule 级联；
+   *     run failed，finish 记 rejected 源头 stepId。failed 是终态无出边，resume 不复活。）
+   *   → answer_schema 校验（validateValue 复用；缺省步零接触，答复语义逐位不变）
+   *   → **通过才** note('escalation-answered') + pendingQuestions.delete + 重派一条龙；
+   *   不过 → **只** note('escalation-invalid')：answered 不落、挂起档不删、不重派——escalated
+   *     事件保持未配对（salvage 六码 2 不漂 3；重答通道靠 pendingQuestions.has 存活）。
+   *   （现码旧序「先销账再重派一条龙」在 invalid 答复下会把挂起佐证销掉——禁止。）
+   * invalid 计数 = escalation.js escalationInvalidCount（自本步最近一次 escalation-answered
+   * 事件起的事件流推导——journal.listEvents() 读数，重启天然不丢）；同 (question,answer)
+   * 重复答复不记事件不计数（lastInvalidKey 去重档）；达 DECLARATION_DEFAULTS.
+   * escalationInvalidLimit → blocked→failed（stamp escalation-invalid-exhausted + journal
+   * 同名事件销挂起档），terminalFailure 既有链收口（下游按 trigger_rule 级联 + 计熔断）。
    * 只处理本 run 挂起的问句档：手搓/历史 journal 里的 blocked 步没有档，不误恢复。
    */
   const resumeEscalations = () => {
@@ -731,10 +991,72 @@ export async function run(declaration, opts = {}) {
       }
       const answer = normalizeAnswer(pulled) // null/空串/形状不符/垃圾 = 未答（旧「非字符串」口径的同款跳过）
       if (!answer) continue
+      // ── E1.2 REJECT 判定（两级任一，先于 answer_schema 校验——「REJECT」不是合法 JSON，
+      // 无优先级则配了 schema 的步永远拒绝不了；critic A3 写死的插入顺序）：结构化通道为主
+      // （normalizeAnswer 归一的 reject:true 字段——面板/脚本走字段不走魔法词），文本保留字
+      // ESCALATION_REJECT_KEYWORD（trim 后整词、大小写不敏感）降级为纯字符串旧形状的兼容面
+      // （归一在 escalation.js，此处只读归一结果）。正当数据恰为 "REJECT" 走结构化通道（对象
+      // 形状不带 reject 字段）不误触；负例只留 REJECTED（rejected → 拒绝；"REJECT 先看下日志"
+      // 非整词 → 正当答复）。
+      if (answer.reject === true) {
+        // 拒绝也是一次「已答复」：先落 escalation-answered（payload 增 reject:true 供审计；
+        // salvage 的挂起配对销账靠这条事件——无需额外封条），再开终局迁移（先落盘再动作）。
+        if (!note('escalation-answered', { stepId, answer: answer.answer, operator: answer.operator, source: answer.source, question: record.question, reject: true })) return // halted
+        emit('escalation-answered', { stepId, answer: answer.answer, operator: answer.operator, source: answer.source, question: record.question, reject: true })
+        const payload = { reason: 'rejected-by-operator', attempt: journal.getStepState(stepId)?.attempts ?? null }
+        if (!move(stepId, 'blocked', 'failed', payload)) return // halted
+        state.set(stepId, 'failed')
+        pendingQuestions.delete(stepId) // R2.3 清单 21：REJECT 后显式清理（守卫靠步态本已无害，残留即泄漏）
+        lastInvalidKey.delete(stepId)
+        rejectedSteps.add(stepId)
+        // 专用终局路径：**不走 terminalFailure**——consecutiveFailures 不动、熔断不触（蓝图 §2 E1.2；
+        // 对比耗尽路径的计熔断）。广播与下游级联照常：面板看到 step-failed，下游按 trigger_rule
+        // 分流（all-succeeded → superseded 链；all-done 清理步照跑——run_if "q:failed" 门开）。
+        emit('step-failed', { stepId, ...(sessionOf.has(stepId) ? { sessionId: sessionOf.get(stepId) } : {}), detail: payload })
+        reevaluateDependents(stepId)
+        if (halted) return
+        continue
+      }
+      if (step.answer_schema !== undefined) {
+        const judged = judgeEscalationAnswer(step, answer.answer)
+        if (!judged.ok) {
+          const dedupKey = `${record.question}\u0000${answer.answer}` // 同 (question, answer) 重复答复的判定键
+          if (lastInvalidKey.get(stepId) !== dedupKey) {
+            // 只记 invalid 摘要（A11 截断已完成——journal/广播面均无答复原文与长键名）
+            if (!note('escalation-invalid', { stepId, path: judged.path, category: judged.category })) return // halted
+            emit('escalation-invalid', { stepId, path: judged.path, category: judged.category })
+            lastInvalidKey.set(stepId, dedupKey)
+            const count = escalationInvalidCount(journal.listEvents(), stepId) // 事件流推导（重启存活）
+            if (count >= DECLARATION_DEFAULTS.escalationInvalidLimit) {
+              // 耗尽 → failed（stamp escalation-invalid-exhausted，计熔断）：审计销档事件先落，
+              // 再走 blocked→failed 迁移（journal.js:72 的 E1 专用终局边）+ terminalFailure
+              // 既有链（emit step-failed + 下游按 trigger_rule 级联 + 连败计数/熔断）。
+              const payload = {
+                reason: 'escalation-invalid-exhausted',
+                attempt: journal.getStepState(stepId)?.attempts ?? null,
+                invalidCount: count,
+                limit: DECLARATION_DEFAULTS.escalationInvalidLimit,
+              }
+              if (!note('escalation-invalid-exhausted', { stepId })) return // halted
+              emit('escalation-invalid-exhausted', { stepId }) // 与 escalation-invalid 同款先落盘再广播
+              if (!move(stepId, 'blocked', 'failed', payload)) return // halted
+              state.set(stepId, 'failed')
+              pendingQuestions.delete(stepId) // R2.3 清单 21 同款：终局后显式销档（守卫靠步态本已无害，残留即泄漏）
+              lastInvalidKey.delete(stepId)
+              terminalFailure(step, payload, 'step-failed')
+              if (halted || blockedInfo) return // 耗尽连带熔断/journal 写败：本轮后续挂起步不再销账重派（与入口守卫同口径）
+            }
+          }
+          continue // 不过：不销账、不重派，挂起档留给下一轮重答
+        }
+      }
+      // 通过（无 answer_schema 的步逐位走这条老路）：先落 escalation-answered 台账（先落盘再
+      // 动作），再销挂起档、重派——escalationPrompt 组装新会话（超时窗口随 lastDispatchAt 重开）。
       if (!note('escalation-answered', { stepId, answer: answer.answer, operator: answer.operator, source: answer.source, question: record.question })) return // halted
       // 与 escalated 成对（先落盘再广播）；payload 独立拷贝，广播面与盘上面不共引用。
       emit('escalation-answered', { stepId, answer: answer.answer, operator: answer.operator, source: answer.source, question: record.question })
       pendingQuestions.delete(stepId)
+      lastInvalidKey.delete(stepId) // E1.1：成功答复即清零（计数已随事件流越过答复线重置，去重档同清）
       // R.1④：先渲染后组装附言——答复文本中的字面 `{{` 不参与二次替换。
       void dispatchStep(step, { postscript: (base) => escalationPrompt(base, record.question, answer.answer) })
     }
@@ -827,7 +1149,9 @@ export async function run(declaration, opts = {}) {
         )
       }
     }
-    // 先落盘：dropped 废（declared→superseded）、added 播种（null→declared）；任一写败即 halted（fail-closed）
+    // 先落盘：dropped 废（declared→superseded）、added 播种（null→declared）；任一写败即 halted（fail-closed）。
+    // R2.1 声明：hole-drop 是语义性作废（计划里不要这步了），**不入 dependent 重评队列**——
+    // 它的下游不因 drop 连带作废也不因它 join（与失败级联两套口径各自独立，防互相打架）。
     for (const id of diff.dropped) {
       if (!move(id, 'declared', 'superseded', { reason: 'hole-drop' })) return
       state.set(id, 'superseded')
@@ -844,6 +1168,10 @@ export async function run(declaration, opts = {}) {
     holeInfo = { added: diff.added, dropped: diff.dropped, changed: diff.changed, pinned: diff.pinned, kept: diff.kept, at: nowFn() }
     if (!note('hole', { added: diff.added, dropped: diff.dropped, changed: diff.changed, pinned: diff.pinned, kept: diff.kept })) return
     emit('hole', { added: diff.added, dropped: diff.dropped, changed: diff.changed, pinned: diff.pinned, kept: diff.kept })
+    // R2.3 A1：hole 新增步播种后同样入队——新增步的 deps 可能早已终态（skipped/failed 级联源、
+    // all-done join 源），不重播种则新步永远不被重评。全量重播种幂等（重评只看当前镜像态与
+    // 合并计划的 trigger_rule——changed 步的新规则也被覆盖）。
+    seedTerminalIntoReevaluation()
   }
 
   // ---- 轮询（§2-3：事件到达才查）与超时兜底（§9：独立于事件流）----
@@ -978,10 +1306,15 @@ export async function run(declaration, opts = {}) {
         : {}),
       ...(holeInfo ? { hole: holeInfo } : {}),
       ...(blockedInfo ? { reason: 'consecutive-failures', blocked: blockedInfo } : {}),
+      // E1.2：operator 拒绝终局的步清单（拒绝源头 stepId，声明序；这些步的 failed 迁移
+      // payload stamp rejected-by-operator——拒绝不计划熔断，与熔断记档互斥并存时各自如实）。
+      ...(rejectedSteps.size > 0 ? { rejected: ids.filter((id) => rejectedSteps.has(id)) } : {}),
       steps,
       completed: byState('done'),
       failed: byState('failed'),
       superseded: byState('superseded'),
+      // R2.3：skipped 桶（skip 级联/耗尽/续跑现场的跳过步清点；skipped 是终态——不入 pending）
+      skipped: byState('skipped'),
       // pending = 一切未到终态的步（含没来得及播种的——fail-closed 时它们也归「未完成」；P4-E 的 blocked 挂起步同列）
       pending: ids.filter((id) => !TERMINAL_STATES.includes(stateOf(id))),
     }
@@ -1067,6 +1400,9 @@ export async function run(declaration, opts = {}) {
   }
 
   const result = finish()
+  // W1.1：run 终局记账（completed|failed|blocked 与 scheduler.finish 同口径；播种 fail-closed
+  // 的早退发生在 begin 之前——注册表无此 runId，finish no-op，不留幽灵条目）。
+  track(() => registry.finish(runId, { status: result.status, at: result.at }))
   if (!halted) {
     emit(result.status === 'completed' ? 'run-completed' : result.status === 'failed' ? 'run-failed' : 'run-blocked', {
       status: result.status,

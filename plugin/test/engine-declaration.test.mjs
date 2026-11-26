@@ -11,8 +11,13 @@
 //
 // 运行：node plugin/test/engine-declaration.test.mjs（assert 失败即抛、非零退出；成功自然退出）
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-import { DECLARATION_DEFAULTS, DECLARATION_FIELDS, DECLARATION_SCHEMA, STEP_FIELDS, isEngineOutputsPath, nearestStepId, validateDeclaration, validateStep, validateValue } from '../src/engine/declaration.js'
+import { DECLARATION_DEFAULTS, DECLARATION_FIELDS, DECLARATION_SCHEMA, STEP_FIELDS, TRIVIAL_DECLARATION_WARNING, dryRunCli, isEngineOutputsPath, nearestStepId, validateDeclaration, validateStep, validateValue } from '../src/engine/declaration.js'
 
 let passed = 0
 const ok = (label) => {
@@ -215,9 +220,9 @@ ok(`矩阵 ${CASES.length} 行全过${multiErrorRow ? '（含 5 错累积行）'
   assert.equal(stepProps.timeoutMs.type, 'integer', 'timeoutMs 必须整数')
   assert.equal(stepProps.timeoutMs.minimum, 1000, '规格 §3：timeoutMs ≥ 1000')
   assert.equal(stepProps.timeoutMs.default, 900000, 'timeoutMs 默认 900000')
-  assert.deepEqual(DECLARATION_DEFAULTS, { maxAttempts: 3, timeoutMs: 900000 }, 'DECLARATION_DEFAULTS 从 schema 取默认值')
+  assert.deepEqual(DECLARATION_DEFAULTS, { maxAttempts: 3, timeoutMs: 900000, triggerRule: 'all-succeeded', escalationInvalidLimit: 3 }, 'DECLARATION_DEFAULTS：schema 取默认值（R2.1 triggerRule）+ E1.1 invalid 上限 3（同处）')
   assert.deepEqual([...DECLARATION_FIELDS], ['runId', 'steps', 'description', 'metadata'], '顶层允许字段（Q5 增 description/metadata）')
-  assert.deepEqual([...STEP_FIELDS], ['stepId', 'prompt', 'deps', 'schema', 'outputs', 'agent', 'model', 'maxAttempts', 'timeoutMs', 'description', 'metadata'], '步级允许字段（P1.2 增 outputs；Q5 增 description/metadata）')
+  assert.deepEqual([...STEP_FIELDS], ['stepId', 'prompt', 'deps', 'trigger_rule', 'run_if', 'schema', 'answer_schema', 'outputs', 'agent', 'model', 'maxAttempts', 'timeoutMs', 'description', 'metadata'], '步级允许字段（P1.2 增 outputs；Q5 增 description/metadata；R2.1 增 trigger_rule；R2.2 增 run_if；E1.1 增 answer_schema）')
   // 动态长度行：约束真从 schema 读——改 schema 上限，校验器跟着走。
   const long = { runId: 'r', steps: [{ stepId: 'a', prompt: 'x'.repeat(stepProps.prompt.maxLength), deps: [] }] }
   assert.equal(validateDeclaration(long).ok, true, `长度恰为 schema 上限（${stepProps.prompt.maxLength}）应通过`)
@@ -349,6 +354,305 @@ ok(`矩阵 ${CASES.length} 行全过${multiErrorRow ? '（含 5 错累积行）'
   assert.equal(validateValue({ anything: [1, 2] }, { type: 'object', additionalProperties: true }).ok, true, 'additionalProperties: true 放行')
   assert.equal(validateValue({ anything: 1 }, { type: 'object' }).ok, true, '无 additionalProperties 声明放行')
   ok('Q5：description/metadata 三态（合法/类型错/越界）+ metadata 逐键校验只报坏键 + validateStep/validateValue 同子集')
+}
+
+// ---- R2.2 run_if 条件执行：文法五态 + 资源三限 + 引用存在/闭包（蓝图 next-round-plan-v5.md §2 R2.2）----
+console.log('R2.2 run_if 编译校验')
+{
+  // 基座：p → u → a 链（a 引用 p 是**传递**闭包成员；引用非上游 t 在闭包外）。
+  const declOf = (run_if, deps = ['u']) => ({
+    runId: 'run-r22',
+    steps: [
+      { stepId: 'p', prompt: 'x', deps: [] },
+      { stepId: 'u', prompt: 'x', deps: ['p'] },
+      { stepId: 't', prompt: 'x', deps: [] },
+      { stepId: 'a', prompt: 'x', deps, ...(run_if !== undefined ? { run_if } : {}) },
+    ],
+  })
+  const runIfErrors = (d) => d.errors.filter((e) => e.includes('.run_if'))
+  // 合法面：bare / 状态标签 / ! / && / || / 括号嵌套 / 传递闭包引用；缺省（无 run_if）过编译。
+  for (const expr of ['u', 'u:done', '!u:skipped', 'u:failed && p:done', 'u || p:skipped', '(u:done || !p:skipped) && u:superseded']) {
+    assert.equal(validateDeclaration(declOf(expr)).ok, true, `合法表达式 "${expr}" 过编译`)
+  }
+  assert.equal(validateDeclaration(declOf(undefined)).ok, true, '缺省（无 run_if 字段）过编译——零影响')
+  // 文法五态（每态一条编译错，附定位 label steps[i].run_if）：
+  // ①空表达式；②单 & / 单 |；③悬空/相邻（缺操作数、缺连接）；④括号不平衡；⑤操作数形状坏。
+  const grammarCases = [
+    ['   ', '表达式为空', '①空表达式'],
+    ['u & p', '不认识 "&"', '②单 &'],
+    ['u | p', '不认识 "|"', '②单 |'],
+    ['u &&', '缺操作数', '③悬空右操作数'],
+    ['! ', '缺操作数', '③悬空 !'],
+    ['u p:done', '相邻', '③操作数相邻'],
+    ['(u || p', '缺右括号', '④未闭合'],
+    ['u) || p', '多余的 ")"', '④多余右括号'],
+    ['u:running', '未知状态标签 ":running"', '⑤非法状态标签'],
+    ['u:done:x', 'stepId 含 ":"', '⑤stepId 含冒号'],
+    [':done', '状态标签前必须有 stepId', '⑤无 stepId 标签'],
+  ]
+  for (const [expr, fragment, name] of grammarCases) {
+    const r = validateDeclaration(declOf(expr))
+    assert.equal(r.ok, false, `${name}："${expr}" 拒`)
+    const msgs = runIfErrors(r)
+    assert.ok(msgs.length > 0 && msgs[0].startsWith('steps[3].run_if:') && msgs[0].includes(fragment), `${name} 报错带定位与释义：\n${msgs.join('\n')}`)
+  }
+  ok('R2.2 文法五态：空 / 单 & | / 悬空·相邻 / 括号不平衡 / 操作数形状（非法标签·stepId 含冒号·无 id）逐态编译错')
+  // 资源三限（含边界：恰 256 字节 / 64 节点 / 深度 8 过，越一即拒）。
+  {
+    const r257 = validateDeclaration(declOf('u'.repeat(257)))
+    assert.ok(runIfErrors(r257)[0].includes('257 字节超上限 256'), `字节超限：\n${runIfErrors(r257).join('\n')}`)
+    const exact256 = Array(30).fill('u:done||').join('') + '(u:done||u:done)' // 30×8 + 16 = 256 字节；63 节点；深度 1——三项资源全在界内
+    assert.equal(exact256.length, 256, '构造恰 256 字节')
+    assert.equal(validateDeclaration(declOf(exact256)).ok, true, '恰 256 字节过（引用合法，纯字节边界）')
+    const n65 = Array(33).fill('u').join('&&') // 97 字节 ≤256——孤立验证节点上限（33 操作数+32 && = 65 节点）
+    const n64 = Array(32).fill('u').join('&&') // 94 字节，63 节点
+    assert.ok(runIfErrors(validateDeclaration(declOf(n65)))[0].includes('超上限 64'), '节点超限（33 操作数+32 && = 65 节点）')
+    assert.equal(validateDeclaration(declOf(n64)).ok, true, '恰边界内过（32 操作数+31 && = 63 节点 ≤ 64）')
+    assert.ok(runIfErrors(validateDeclaration(declOf('('.repeat(9) + 'u' + ')'.repeat(9))))[0].includes('深度 9 超上限 8'), '深度超限')
+    assert.equal(validateDeclaration(declOf('('.repeat(8) + 'u:done' + ')'.repeat(8))).ok, true, '恰 8 层括号过')
+  }
+  ok('R2.2 资源三限：256 字节 / 64 AST 节点 / 括号深度 8，边界值过、越界编译错')
+  // 引用存在（Q1 候选）与闭包（复用 closureOf BFS）：闭包外拒、传递闭包内过、自引用非闭包拒。
+  {
+    const unknown = validateDeclaration(declOf('uu:done'))
+    const unknownMsgs = runIfErrors(unknown)
+    assert.equal(unknown.ok, false, '未知 stepId 拒')
+    assert.ok(unknownMsgs[0].includes('引用未知 stepId "uu"') && unknownMsgs[0].includes('最近候选 "u"'), `未知引用附 Q1 候选：\n${unknownMsgs.join('\n')}`)
+    const outside = validateDeclaration(declOf('t:done'))
+    assert.ok(runIfErrors(outside)[0].includes('引用 "t" 不在本步 deps 传递闭包内'), `闭包外拒：\n${runIfErrors(outside).join('\n')}`)
+    const self = validateDeclaration(declOf('a:done'))
+    assert.ok(runIfErrors(self)[0].includes('不在本步 deps 传递闭包内'), '自引用非闭包（run_if 不能看自己）')
+    assert.equal(validateDeclaration(declOf('p:done || u:skipped')).ok, true, '直接上游+传递上游都在闭包内过')
+  }
+  ok('R2.2 闭包语义：未知引用附 Q1 候选、闭包外/自引用拒、传递闭包内过（closureOf BFS 复用）')
+  // validateStep（ask 单步路径）：只带解析级查（文法/资源）；引用存在/闭包是声明级不查。
+  {
+    const r = validateStep({ stepId: 'a', prompt: 'p', deps: ['z'], run_if: '(x' })
+    assert.ok(r.errors.some((e) => e === 'step.run_if: 缺右括号（"(" 未闭合）'), `单步解析级查：\n${r.errors.join('\n')}`)
+    const okStep = validateStep({ stepId: 'a', prompt: 'p', deps: [], run_if: 'ghost:done' })
+    assert.ok(!okStep.errors.some((e) => e.includes('run_if')), '单步不查引用存在/闭包（声明级性质）')
+  }
+  ok('R2.2 validateStep 分轨：单步带解析级查、声明级（引用/闭包）不查（ask 不求值 run_if）')
+}
+
+// ---- R2.5 平凡声明经济门禁：warnings 数组三态（蓝图 §2 R2.5；不捕获 console——打印归消费方）----
+console.log('R2.5 平凡声明经济门禁')
+{
+  // 平凡 → warnings 恰一条，且文本逐字等于导出常量（两落点共用：dry-run 判读行取同一原料）。
+  const trivial = { runId: 'r', steps: [{ stepId: 'a', prompt: 'x', deps: [] }] }
+  const rTrivial = validateDeclaration(trivial)
+  assert.equal(rTrivial.ok, true, '平凡声明本身合法')
+  assert.equal(rTrivial.warnings.length, 1, '平凡 → warnings 恰一条')
+  assert.equal(rTrivial.warnings[0], TRIVIAL_DECLARATION_WARNING, '警告语逐字 = TRIVIAL_DECLARATION_WARNING')
+  assert.ok(rTrivial.warnings[0].includes('单步直线任务建议直接 driver 派发') && rTrivial.warnings[0].includes('若确需 hole/escalation/门禁可忽略本警告'), '警告语含建议与豁免出口两段')
+  // 抑制元五件任一在场（或多步）→ warnings 空：
+  assert.deepEqual(validateDeclaration({ runId: 'r', steps: [{ stepId: 'a', prompt: 'x', deps: [] }, { stepId: 'b', prompt: 'y', deps: ['a'] }] }).warnings, [], '多步 → 空')
+  assert.deepEqual(validateDeclaration({ runId: 'r', steps: [{ stepId: 's', prompt: 'x', deps: ['p'] }, { stepId: 'p', prompt: 'y', deps: [] }] }).warnings, [], '有 deps → 空')
+  assert.deepEqual(validateDeclaration({ runId: 'r', steps: [{ stepId: 'a', prompt: 'x', deps: [], schema: { type: 'object' } }] }).warnings, [], '有 schema → 空')
+  assert.deepEqual(validateDeclaration({ runId: 'r', steps: [{ stepId: 'a', prompt: 'x', deps: [], outputs: ['/tmp/x'] }] }).warnings, [], '有 outputs → 空')
+  assert.deepEqual(validateDeclaration({ runId: 'r', steps: [{ stepId: 'a', prompt: 'x', deps: [], run_if: 'a:done' }] }).warnings, [], '有 run_if → 空')
+  // E1.1 合入窗：第六抑制元「有 answer_schema」→ 空（合法单步 escalation 不吃经济门禁误警）。
+  assert.deepEqual(validateDeclaration({ runId: 'r', steps: [{ stepId: 'a', prompt: 'x', deps: [], answer_schema: { type: 'object' } }] }).warnings, [], '有 answer_schema → 空（E1.1 第六抑制元）')
+  // timeoutMs/maxAttempts（与 agent/model/metadata/description 纯标注）不抑制——平凡照警。
+  const withBudgets = { runId: 'r', steps: [{ stepId: 'a', prompt: 'x', deps: [], timeoutMs: 5000, maxAttempts: 2 }] }
+  assert.equal(validateDeclaration(withBudgets).warnings.length, 1, 'timeoutMs/maxAttempts 不抑制（ask 路径同样吃预算）')
+  const withLabels = { runId: 'r', description: '单步', steps: [{ stepId: 'a', prompt: 'x', deps: [], agent: 'reeve-critic', metadata: { k: 'v' } }] }
+  assert.equal(validateDeclaration(withLabels).warnings.length, 1, 'agent/model/metadata/description 纯标注不抑制')
+  // 不通过只给 errors（advisory 只在校验通过时判读）；返回形状恒带 warnings 键（{ok,errors} 既有消费方零破坏）。
+  const invalid = validateDeclaration({ runId: 'r', steps: [{ stepId: 'a', prompt: '', deps: [] }] })
+  assert.equal(invalid.ok, false, '不合法声明照旧 not-ok')
+  assert.deepEqual(invalid.warnings, [], '不通过 → warnings 空（advisory 只在通过时判读）')
+  assert.deepEqual(validateDeclaration('garbage').warnings, [], '垃圾输入 warnings 恒为数组（形状良好）')
+  // validateStep（ask 单步路径）不警：返回形状不变、零 warnings 键。
+  const stepVerdict = validateStep({ stepId: 'a', prompt: 'x', deps: [] })
+  assert.equal(stepVerdict.warnings, undefined, 'validateStep 不带 warnings（单步是 ask 常态，必不警）')
+  ok('R2.5 经济门禁：平凡恰一条（逐字常量）/抑制元六件+多步→空（第六件 answer_schema 随 E1.1）/预算与纯标注不抑制/不通过只给 errors/validateStep 不警')
+}
+
+// ---- D1.1 dry-run 干跑预览 CLI（批次 C；蓝图 §2 D1.1 + R2.5 落点2；io 注入直测 + 真 spawn 抽查）----
+console.log('D1.1 dry-run CLI')
+{
+  // io 注入直测（不走 console、不碰真实 stdout——§6 注入纪律；真 spawn 只抽查 INVOKED_AS_CLI 守卫）。
+  const runCli = (argv) => {
+    let out = ''
+    let errText = ''
+    const code = dryRunCli(argv, { out: { write: (s) => { out += s } }, err: { write: (s) => { errText += s } } })
+    return { code, out, err: errText }
+  }
+  const dir = mkdtempSync(join(tmpdir(), 'reeve-d1.1-dryrun-'))
+  const writeFixture = (name, value) => {
+    const path = join(dir, name)
+    writeFileSync(path, typeof value === 'string' ? value : JSON.stringify(value), 'utf8')
+    return path
+  }
+  // v2 journal 夹具：done 迁移链（含可选 output payload）。
+  const doneEntry = (output) => ({
+    state: 'done',
+    attempts: 1,
+    history: [
+      { from: null, to: 'declared', at: 1 },
+      { from: 'declared', to: 'dispatching', at: 2 },
+      { from: 'dispatching', to: 'running', at: 3 },
+      { from: 'running', to: 'done', at: 4, ...(output !== undefined ? { payload: { output } } : {}) },
+    ],
+  })
+  const journalRecord = (runId, steps) => ({ version: 2, runId, updatedAt: 1, steps, engineSessions: [], events: [] })
+  const lines = (out) => out.split('\n').filter((l) => l.length > 0)
+
+  // 1) 平凡声明：规模行四数 + 判读行（R2.5 落点2 钉死文案）+ advisory 载 TRIVIAL 常量（第二个打印点）。
+  const trivialPath = writeFixture('trivial.json', { runId: 'run-dryrun', steps: [{ stepId: 'only', prompt: '单步直派。', deps: [] }] })
+  const trivialRun = runCli(['--dry-run', trivialPath])
+  assert.equal(trivialRun.code, 0, '平凡声明 → 报告产出（advisory 不是错误）')
+  const trivialLines = lines(trivialRun.out)
+  assert.equal(trivialLines[0], '规模：1 步 · 最大深度 1 · 分支 0 处 · 数据面引用 0 处', '首行规模判读行（R2.5 落点2 逐字）')
+  assert.ok(trivialLines[1].startsWith('判读：直线单步：建议不起 run，直接派发'), '平凡 → 判读行钉死文案')
+  assert.ok(trivialLines[1].includes(TRIVIAL_DECLARATION_WARNING), '判读行载 warnings 原料（R2.5 落点1 第二打印点）')
+  assert.ok(trivialLines.some((l) => l === 'advisory：（无）'), '可跳闭包引用 advisory 段无物时如实报（无）')
+  // E1.1 第六抑制元：带 answer_schema 的单步 → 编排形状合理（不误警）。
+  const askRun = runCli(['--dry-run', writeFixture('ask.json', { runId: 'run-dryrun', steps: [{ stepId: 'ask1', prompt: '问句步', deps: [], answer_schema: { type: 'object' } }] })])
+  assert.equal(askRun.code, 0, 'answer_schema 单步合法')
+  assert.equal(lines(askRun.out)[1], '判读：编排形状合理', '第六抑制元在场 → 非平凡判读')
+
+  // 2) 规模行形状数：fan-out（s 被 2 步依赖）+ fan-in（j 依赖 2 步）各计一处，深度 = 最长链层数。
+  const shapeRun = runCli(['--dry-run', writeFixture('shape.json', {
+    runId: 'run-dryrun',
+    steps: [
+      { stepId: 's', prompt: '源', deps: [] },
+      { stepId: 'a', prompt: '左', deps: ['s'] },
+      { stepId: 'b', prompt: '右', deps: ['s'] },
+      { stepId: 'j', prompt: '汇', deps: ['a', 'b'] },
+    ],
+  })])
+  assert.equal(lines(shapeRun.out)[0], '规模：4 步 · 最大深度 3 · 分支 2 处 · 数据面引用 0 处', 'fan-out + fan-in 各计一处，D=最长链 3 层')
+
+  // 3) journal 回放：renderPrompt 复用——注入字节 = stringify 口径；默认 stdout 不含注入全文（stdout 纪律）。
+  const output = { note: 'D1.1 上游产出样例文本', count: 2 }
+  const replayDecl = writeFixture('replay.json', {
+    runId: 'run-dryrun',
+    steps: [
+      { stepId: 'src', prompt: '产出源', deps: [], schema: { type: 'object' } },
+      { stepId: 'sink', prompt: '收到：{{outputs.src}}', deps: ['src'] },
+    ],
+  })
+  const replayJournal = writeFixture('replay.journal.json', journalRecord('run-dryrun', { src: doneEntry(output) }))
+  const expectedBytes = Buffer.byteLength(JSON.stringify(output), 'utf8')
+  const replayRun = runCli(['--dry-run', replayDecl, '--journal', replayJournal])
+  assert.equal(replayRun.code, 0, '回放报告产出')
+  assert.ok(replayRun.out.includes(`注入段 ${expectedBytes} 字节 · 32KiB 判定 PASS（${expectedBytes} ≤ 32768）`), '注入段字节数 + 32KiB 判定（renderPrompt 同一口径）')
+  assert.ok(replayRun.out.includes('求值 可渲染'), '上游 done → 可渲染')
+  assert.ok(!replayRun.out.includes('D1.1 上游产出样例文本'), 'stdout 纪律：默认不落注入全文（上游产出不进 stdout）')
+  const fullRun = runCli(['--dry-run', replayDecl, '--journal', replayJournal, '--full'])
+  assert.ok(fullRun.out.includes('含上游数据'), '--full 横幅标注含上游数据')
+  assert.ok(fullRun.out.includes('--- full-prompt begin: sink ---'), '--full 渲染块 begin 标记')
+  assert.ok(fullRun.out.includes(JSON.stringify(output)), '--full 才落注入全文')
+
+  // 4) 32KiB FAIL：超限 → FAIL 判定 + injection-over-limit 不可渲染（运行期步 failed 不可重试）。
+  const bigOutput = { blob: 'x'.repeat(40000) }
+  const overJournal = writeFixture('over.journal.json', journalRecord('run-dryrun', { src: doneEntry(bigOutput) }))
+  const overRun = runCli(['--dry-run', replayDecl, '--journal', overJournal, '--full'])
+  assert.equal(overRun.code, 0, '超限是如实报不是工具失败')
+  assert.ok(overRun.out.includes('32KiB 判定 FAIL'), '超限 FAIL 判定行')
+  assert.ok(overRun.out.includes('injection-over-limit'), '超限如实报 reason')
+  assert.ok(!overRun.out.includes('--- full-prompt begin: sink ---'), '超限步 --full 无渲染块（不可渲染不假装）')
+
+  // 5) 求值表三降级：dead（failed/superseded/skipped）→ 不可渲染；未终态 → 取决于运行时；
+  //    done 但无 output payload → missing-output 如实报。
+  const multiDecl = writeFixture('multi.json', {
+    runId: 'run-dryrun',
+    steps: [
+      { stepId: 'd', prompt: '死上游', deps: [], schema: { type: 'object' } },
+      { stepId: 'u', prompt: '活上游', deps: [], schema: { type: 'object' } },
+      { stepId: 'n', prompt: '无产上游', deps: [], schema: { type: 'object' } },
+      { stepId: 'sinkDead', prompt: '{{outputs.d}}', deps: ['d'] },
+      { stepId: 'sinkUndecided', prompt: '{{outputs.u}}', deps: ['u'] },
+      { stepId: 'sinkNoOutput', prompt: '{{outputs.n}}', deps: ['n'] },
+    ],
+  })
+  const failEntry = (state) => ({ state, attempts: 1, history: [{ from: null, to: 'declared', at: 1 }, { from: 'declared', to: 'dispatching', at: 2 }, { from: 'dispatching', to: 'running', at: 3 }, { from: 'running', to: state, at: 4 }] })
+  const multiJournal = writeFixture('multi.journal.json', journalRecord('run-dryrun', {
+    d: failEntry('failed'),
+    u: { state: 'running', attempts: 1, history: [{ from: null, to: 'declared', at: 1 }, { from: 'declared', to: 'dispatching', at: 2 }, { from: 'dispatching', to: 'running', at: 3 }] },
+    n: doneEntry(undefined),
+  }))
+  const multiRun = runCli(['--dry-run', multiDecl, '--journal', multiJournal])
+  assert.equal(multiRun.code, 0, '降级是如实报不是工具失败')
+  assert.ok(multiRun.out.includes('求值 不可渲染——上游无产出："d"（journal failed）'), 'dead 上游 → 不可渲染如实报')
+  assert.ok(multiRun.out.includes('求值 取决于运行时'), '未终态上游 → 取决于运行时')
+  assert.ok(multiRun.out.includes('无产出记录'), 'done 无 output → missing-output 如实报')
+
+  // 6) journal torn 三态 + 只读：报 torn（reason）+ 求值降级 + 不消费半截数据（撕裂件里截剩的
+  //    上游文本不出现在 stdout——--full 也不出现）+ EXIT=0 不 crash。
+  const tornRawFull = JSON.stringify(journalRecord('run-dryrun', { src: doneEntry(output) }))
+  const tornRaw = tornRawFull.slice(0, tornRawFull.length - 8) // 撕裂 JSON（mid 形态：截尾 8 字符，output 文本仍在截剩段内）
+  assert.ok(tornRaw.includes('D1.1 上游产出样例文本'), '撕裂夹具确实含半截数据（前置自证）')
+  const tornRun = runCli(['--dry-run', replayDecl, '--journal', writeFixture('torn.json', tornRaw), '--full'])
+  assert.equal(tornRun.code, 0, 'torn → 不 crash')
+  assert.ok(tornRun.out.includes('journal torn（unparseable）'), '报 torn（reason）')
+  assert.ok(tornRun.out.includes('求值 取决于运行时（journal torn'), '求值表降级')
+  assert.ok(!tornRun.out.includes('D1.1 上游产出样例文本'), '不消费半截数据（--full 也不落）')
+  assert.ok(tornRun.out.includes('--- full-prompt skip: sink'), 'torn 步 --full 无渲染块')
+  const shapeRun2 = runCli(['--dry-run', replayDecl, '--journal', writeFixture('bad-shape.json', { runId: 'run-dryrun' })])
+  assert.ok(shapeRun2.out.includes('journal torn（shape-invalid）'), '形状坏 → torn（shape-invalid）')
+  const mismatchJournal = writeFixture('mismatch.journal.json', journalRecord('run-other', { src: doneEntry(output) }))
+  const mismatchRun = runCli(['--dry-run', replayDecl, '--journal', mismatchJournal])
+  assert.ok(mismatchRun.out.includes('journal torn（run-mismatch）'), 'runId 不符 → torn（run-mismatch）')
+  assert.equal(runCli(['--dry-run', replayDecl, '--journal', join(dir, 'absent.json')]).code, 1, '--journal 文件不存在 → 用法错 1（不按 torn 降级）')
+
+  // 7) 只读纪律：CLI 跑过之后 journal 与声明文件字节分毫未动（零写入面；v1 旧形状也不升戳）。
+  const before = readFileSync(replayJournal, 'utf8')
+  runCli(['--dry-run', replayDecl, '--journal', replayJournal])
+  assert.equal(readFileSync(replayJournal, 'utf8'), before, 'journal 字节分毫未动（零写入）')
+
+  // 8) 可跳闭包引用 → advisory 非错误（R2.3-13）：三条显式可跳路径各自点名；干净链不警。
+  const advDecl = writeFixture('adv.json', {
+    runId: 'run-dryrun',
+    steps: [
+      { stepId: 'base', prompt: '基座', deps: [] },
+      { stepId: 'g', prompt: '门步', deps: ['base'], run_if: 'base:failed', schema: { type: 'object' } },
+      { stepId: 'mid', prompt: '中间', deps: ['g'], schema: { type: 'object' } },
+      { stepId: 'consumer', prompt: '用：{{outputs.mid}}', deps: ['mid'] },
+      { stepId: 'gSink', prompt: '用：{{outputs.g}}', deps: ['g'] },
+      { stepId: 'srcAny', prompt: '任意档上游', deps: ['base'], trigger_rule: 'any-succeeded', schema: { type: 'object' } },
+      { stepId: 'anySink', prompt: '用：{{outputs.srcAny}}', deps: ['srcAny'] },
+    ],
+  })
+  const advRun = runCli(['--dry-run', advDecl])
+  assert.equal(advRun.code, 0, '可跳闭包引用是 advisory 不是编译错（引用三查不新增可跳禁引用错）')
+  assert.ok(advRun.out.includes('引用 "mid"——显式可跳路径（deps 闭包含 run_if 步 "g"'), '闭包含 run_if → 级联可跳 advisory')
+  assert.ok(advRun.out.includes('引用 "g"——显式可跳路径（自带 run_if'), '自带 run_if → 自跳 advisory')
+  assert.ok(advRun.out.includes('引用 "srcAny"——显式可跳路径（trigger_rule any-succeeded'), 'any-succeeded 全失败档 advisory（判据在被引用步）')
+  assert.ok(!advRun.out.includes('编译不过'), 'advisory 不阻断')
+  const cleanRun = runCli(['--dry-run', writeFixture('clean.json', {
+    runId: 'run-dryrun',
+    steps: [
+      { stepId: 'p', prompt: '前', deps: [], schema: { type: 'object' } },
+      { stepId: 'q', prompt: '用：{{outputs.p}}', deps: ['p'] },
+    ],
+  })])
+  assert.ok(cleanRun.out.includes('advisory：（无）'), '干净引用链零 advisory（基线失败风险不警——outputs-missing 语义既有）')
+
+  // 9) 退出码面：编译不过 → 2（errors 全列 stderr）；用法错 → 1（usage 含「含上游数据」标注）。
+  const garbageRun = runCli(['--dry-run', writeFixture('garbage.json', { steps: 42 })])
+  assert.equal(garbageRun.code, 2, '编译不过 → 2')
+  assert.ok(garbageRun.err.includes('编译不过') && garbageRun.err.includes('runId'), 'errors 全列 stderr')
+  assert.equal(garbageRun.out, '', '编译不过不产报告骨架（stdout 干净）')
+  const usageRun = runCli([])
+  assert.equal(usageRun.code, 1, '无参 → 用法错 1')
+  assert.ok(usageRun.err.includes('含上游数据'), 'usage 标注「含上游数据」（--full 纪律）')
+  assert.ok(usageRun.err.includes('--journal'), 'usage 含 --journal 面')
+  assert.equal(runCli(['--dry-run', trivialPath, '--wat']).code, 1, '未知旗标 → 1')
+  assert.equal(runCli(['--dry-run', trivialPath, '--journal']).code, 1, '--journal 缺值 → 1')
+  assert.equal(runCli(['--dry-run', trivialPath, 'extra.json']).code, 1, '多余位置参数 → 1')
+  assert.equal(runCli(['--dry-run', join(dir, 'no-such-decl.json')]).code, 1, '声明文件不存在 → 1')
+
+  // 10) 真 spawn 抽查：INVOKED_AS_CLI 守卫成立（退出码出得来）；本文件 import 不触发（能跑到这里即是证）。
+  const cliPath = fileURLToPath(new URL('../src/engine/declaration.js', import.meta.url))
+  const spawned = spawnSync(process.execPath, [cliPath, '--dry-run', trivialPath], { encoding: 'utf8' })
+  assert.equal(spawned.status, 0, '真 CLI：node declaration.js --dry-run <declPath> → 0')
+  assert.ok(spawned.stdout.startsWith('规模：1 步'), '真 CLI stdout 首行规模判读行')
+
+  rmSync(dir, { recursive: true, force: true })
+  ok('D1.1 dry-run CLI：规模判读行/判读两态（第六抑制元）/renderPrompt 复用回放（字节数+32KiB PASS）/超限 FAIL/torn 三态+不消费半截数据+只读/求值三降级/可跳闭包 advisory 非错误/退出码 0-1-2/真 spawn 守卫')
 }
 
 console.log(`\n引擎声明校验测试（T3.1）：${passed} 项全过`)

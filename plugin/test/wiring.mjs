@@ -7,12 +7,13 @@
 
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer as createNetServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import plugin from '../src/index.js'
+import { engineRuns } from '../src/engine/runs-registry.js'
 
 let passed = 0
 const ok = (label) => {
@@ -30,12 +31,13 @@ async function freePort() {
   return port
 }
 
-/** 捕获式 fake ctx（与 entry.mjs 同构：只记挂载点，不真连引擎）。 */
+/** 捕获式 fake ctx（与 entry.mjs 同构：只记挂载点，不真连引擎）。scanEntries = 预置台账行（修剪用例）。 */
 function makeCtx(options) {
+  const scanEntries = options.scanEntries ?? []
   const storage = {
     async get() { return null },
     async set() {},
-    async scan() { return { entries: [] } },
+    async scan() { return { entries: scanEntries } },
   }
   const editor = () => ({ add: () => {}, get: () => undefined, update: () => {}, models: new Map(), agent: () => ({}) })
   return {
@@ -356,6 +358,64 @@ dispose()
   assert.ok(ms < 6000, `退出要快（实际 ${ms}ms）`)
   await rm(dir, { recursive: true, force: true })
   ok(`卸载后一次性进程能退出（${ms}ms —— 监听口 unref，不拖进程）`)
+}
+
+// ---- W1.1：engine.runs 接线——终态 journal 重灌进快照 + 注册表 onChange 刷快照 ----
+// （覆盖 src/index.js 的重灌块与 onChange→snapshotFlush 缝：折叠件/torn 件/活账三条路。）
+{
+  const dir = await mkdtemp(join(tmpdir(), 'reeve-wiring-runs-'))
+  const snapPath = join(dir, 'ledger.json')
+  const journalRoot = join(dir, 'journals')
+  await mkdir(journalRoot, { recursive: true })
+  // 造盘上 journal：一份终局（含 skipped 步 → salvage 六码 0 completed）+ 一份撕裂件（跳过）
+  const doneRecord = {
+    version: 2,
+    runId: 'run-wiring-old',
+    updatedAt: 1234,
+    steps: {
+      main: { state: 'done', attempts: 1, history: [{ from: null, to: 'declared', at: 1100 }, { from: 'declared', to: 'dispatching', at: 1101 }, { from: 'dispatching', to: 'running', at: 1102 }, { from: 'running', to: 'done', at: 1103 }] },
+      cleanup: { state: 'skipped', attempts: 0, history: [{ from: null, to: 'declared', at: 1104 }, { from: 'declared', to: 'skipped', at: 1105 }] },
+    },
+    engineSessions: [],
+    events: [],
+  }
+  await writeFile(join(journalRoot, 'run-wiring-old.journal.json'), JSON.stringify(doneRecord), 'utf8')
+  await writeFile(join(journalRoot, 'torn.journal.json'), '{"runId":"torn","updatedAt":1,', 'utf8')
+  // 一条早已终态的台账行（retentionDays>0 → prune removed>0 的记账日志路）
+  const stale = { taskID: 't-old', parentSessionID: 'p', state: 'completed', startedAt: Date.now() - 41 * 24 * 3600 * 1000, endedAt: Date.now() - 40 * 24 * 3600 * 1000 }
+  const dispose = await plugin.setup(
+    makeCtx({
+      gate: false,
+      ownEndpoint: false,
+      snapshotPath: snapPath,
+      engineJournalRoot: journalRoot,
+      retentionDays: 30,
+      stats: { intervalMs: 0 },
+      scanEntries: [{ key: `ledger/${stale.taskID}`, value: JSON.stringify(stale) }],
+    }),
+  )
+  try {
+    await sleep(400) // 快照 250ms 去抖 + 首轮重灌已同步完成
+    const snap = JSON.parse(await readFile(snapPath, 'utf8'))
+    assert.ok(snap.engine, '快照带 engine 段')
+    const old = snap.engine.runs.find((r) => r.runId === 'run-wiring-old')
+    assert.ok(old, '重灌的 run 进快照 engine 段')
+    assert.equal(old.status, 'completed', 'skipped 干净 run 重灌为 completed（不漂 interrupted）')
+    assert.deepEqual(old.steps.map((s) => [s.stepId, s.state]), [['main', 'done'], ['cleanup', 'skipped']])
+    assert.equal(old.startedAt, null, 'journal 不存 run 起点——startedAt null（面板不画）')
+    assert.ok(!snap.engine.runs.some((r) => r.runId === 'torn'), 'torn 不 fold（真相不可信不进注册表）')
+    // 活账：注册表 begin → onChange → snapshotFlush（dispose 收尾 flush 落盘）
+    engineRuns.begin({ runId: 'run-wiring-live', at: Date.now(), steps: [{ stepId: 'solo', state: 'running', attempts: 1, deps: [], description: 'live run' }] })
+  } finally {
+    dispose()
+    await sleep(120) // 收尾 flush 是 void 异步——等一拍再读
+  }
+  const snap2 = JSON.parse(await readFile(snapPath, 'utf8'))
+  const live = snap2.engine.runs.find((r) => r.runId === 'run-wiring-live')
+  assert.ok(live && live.status === 'running', '注册表记账 → onChange → 快照带上活账')
+  assert.equal(live.kind, 'declaration')
+  await rm(dir, { recursive: true, force: true })
+  ok('engine.runs 接线：重灌 fold completed（torn 拒灌）+ onChange 刷快照带活账 + 保留期修剪记账')
 }
 
 console.log(`\n接线测试：${passed} 项全过`)

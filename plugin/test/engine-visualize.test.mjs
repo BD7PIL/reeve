@@ -45,7 +45,7 @@ const journalSteps = (states) => Object.fromEntries(Object.entries(states).map((
 /** markdown 围栏检查：mermaid 原文嵌在 ```mermaid 与 ``` 之间。 */
 const fenced = (markdown, mermaid) => markdown.includes('```mermaid\n') && markdown.includes(`\n${mermaid}\n\`\`\``)
 
-// ---- 1. stateBucket：journal 七态 → 六桶，未知 → pending ----
+// ---- 1. stateBucket：journal 八态 → 七桶，未知 → pending ----
 {
   assert.equal(stateBucket('done'), 'done')
   assert.equal(stateBucket('running'), 'running')
@@ -54,11 +54,14 @@ const fenced = (markdown, mermaid) => markdown.includes('```mermaid\n') && markd
   assert.equal(stateBucket('failed'), 'failed')
   assert.equal(stateBucket('blocked'), 'blocked')
   assert.equal(stateBucket('superseded'), 'superseded')
+  assert.equal(stateBucket('skipped'), 'skipped') // R2.3：跳过自成第七桶
   assert.equal(stateBucket('weird'), 'pending')
   assert.equal(stateBucket(undefined), 'pending')
   assert.equal(stateBucket(null), 'pending')
   assert.ok(STATE_BUCKETS.includes('done') && STATE_BUCKETS.includes('failed'))
-  ok('stateBucket：七态→六桶（dispatching→running、declared→pending），未知/缺省→pending')
+  assert.ok(STATE_BUCKETS.includes('skipped') && BUCKET_CLASS.skipped === 'st-skipped', 'R2.3：skipped 桶/classDef 名进表')
+  assert.ok(BUCKET_CLASSDEFS.at(-1).includes('st-skipped'), 'st-skipped classDef 行在表尾（图例顺序）')
+  ok('stateBucket：八态→七桶（dispatching→running、declared→pending、skipped 自成一桶），未知/缺省→pending')
 }
 
 // ---- 2. 声明路径：菱形 DAG 直渲 + 着色 ----

@@ -17,8 +17,9 @@
 //     静态扫描边界说明）。挂起而没带材料的 run 只照常画行卡——不编造审批材料。
 //
 // 只读纪律：本模块不碰 writeFile，不 startSession/prompt（check.mjs 的守门盯着）。
-// 状态徽标照 journal 七态原样着色（done=绿 · running/dispatching=主色 · declared/未知=中性 ·
-// failed=红 · blocked=警示 · superseded=中性）；kind（declaration/script）与状态 ID 永不翻译。
+// 状态徽标照 journal 八态原样着色（done=绿 · running/dispatching=主色 · declared/未知=中性 ·
+// failed=红 · blocked=警示 · superseded=中性 · skipped=中性）；kind（declaration/script）与
+// 状态 ID 永不翻译。
 
 import { badge, kitIcon, list, section, stat } from './kit.js'
 import { t } from './i18n.js'
@@ -34,6 +35,7 @@ export const ENGINE_STATE_TONE = {
   failed: 'error',
   blocked: 'warning',
   superseded: 'neutral',
+  skipped: 'neutral',
 }
 
 /** run 级状态 → 徽标色。 */
@@ -44,8 +46,9 @@ export const RUN_STATUS_TONE = {
   blocked: 'warning',
 }
 
-// journal 七态 → 六视觉桶（与 plugin/src/engine/visualize.js 的 BUCKET_OF_STATE 同表：
-// dispatching 并进 running，declared/未知并进 pending——「不知道 ≠ 进行中」）。
+// journal 八态 → 七视觉桶（与 plugin/src/engine/visualize.js 的 BUCKET_OF_STATE 同表：
+// dispatching 并进 running，declared/未知并进 pending——「不知道 ≠ 进行中」；skipped 自成
+// 一桶（R2.3）——纯「不需要」既非进行中也非失败）。
 const BUCKET_OF_STATE = Object.freeze({
   done: 'done',
   running: 'running',
@@ -54,6 +57,7 @@ const BUCKET_OF_STATE = Object.freeze({
   failed: 'failed',
   blocked: 'blocked',
   superseded: 'superseded',
+  skipped: 'skipped',
 })
 
 const bucketOf = (state) => BUCKET_OF_STATE[state] ?? 'pending'
@@ -67,9 +71,10 @@ const MERMAID_CLASSDEFS = Object.freeze([
   'classDef st-failed fill:#cf222e,stroke:#cf222e,color:#ffffff',
   'classDef st-blocked fill:#9a6700,stroke:#9a6700,color:#ffffff',
   'classDef st-superseded fill:#6e7781,stroke:#adbac7,stroke-dasharray:4 3,color:#ffffff',
+  'classDef st-skipped fill:#57606a,stroke:#57606a,stroke-dasharray:2 2,color:#ffffff',
 ])
 
-const MERMAID_BUCKETS = Object.freeze(['done', 'running', 'pending', 'failed', 'blocked', 'superseded'])
+const MERMAID_BUCKETS = Object.freeze(['done', 'running', 'pending', 'failed', 'blocked', 'superseded', 'skipped'])
 
 const stateBadge = (state) => {
   const key = `estate.${String(state ?? '')}`
@@ -360,16 +365,23 @@ export function createRunsSection() {
       (acc, run) => ({
         steps: acc.steps + (run.steps?.length ?? 0),
         done: acc.done + count(run.steps, 'done'),
+        // R2.3：skipped 计数单独累加——ok 判据「收口 = done+skipped 占满」要吃它（跳过链不算
+        // 失败也不算未完成，但没有这个累加器 :372 判据就没有数据源）
+        skipped: acc.skipped + count(run.steps, 'skipped'),
         running: acc.running + count(run.steps, 'running') + count(run.steps, 'dispatching'),
         failed: acc.failed + count(run.steps, 'failed'),
       }),
-      { steps: 0, done: 0, running: 0, failed: 0 },
+      { steps: 0, done: 0, skipped: 0, running: 0, failed: 0 },
     )
 
     const cells = el('div', { class: 'oc-stats' })
     cells.append(
       stat(t('runs.runs'), String(runs.length)),
-      stat(t('runs.stepsDone'), `${totals.done}/${totals.steps}`, totals.steps > 0 && totals.done === totals.steps ? 'ok' : undefined),
+      stat(
+        t('runs.stepsDone'),
+        `${totals.done + totals.skipped}/${totals.steps}`,
+        totals.steps > 0 && totals.done + totals.skipped === totals.steps ? 'ok' : undefined,
+      ),
       stat(t('runs.stepsRunning'), String(totals.running), totals.running ? 'info' : undefined),
       stat(t('runs.stepsFailed'), String(totals.failed), totals.failed ? 'err' : undefined),
     )

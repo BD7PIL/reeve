@@ -2,7 +2,7 @@
 // §4-S2 / §5-T3.4-torn 半边 / §5-T3.5 journal 侧 / §6 fault+clock 注入）。
 //
 // 覆盖矩阵：tmp+rename 原子写（无 tmp 残留、逐次落盘磁盘真相、跨实例持久化）/
-// 状态机单向迁移（49 对全矩阵：9 条合法边放行、40 对拒绝 + 播种边 + stale-from 双派拒绝 +
+// 状态机单向迁移（64 对全矩阵：12 条合法边放行、52 对拒绝 + 播种边 + stale-from 双派拒绝 +
 // TypeError）/ engine-owned set（写读持久化幂等 + torn/degraded deny）/ 截断 store 识别
 // （unparseable/shape-invalid/run-mismatch/read-error 四种 torn + ENOENT=「无记录」非 torn +
 // 撕裂字节原样保留）/ fault.failWrite 三形态（before=盘上旧真相、mid=撕裂文件、after=盘上新真相；
@@ -123,10 +123,11 @@ console.log('1. 原子写（tmp+rename）')
   ok('原子写：ENOENT 基线 / 恰一文件无 tmp 残留 / 盘上真相比随迁移 / 跨实例持久化 / 深目录自建')
 }
 
-// ---- 2. 状态机单向迁移（49 对全矩阵 + 播种边 + stale-from + TypeError）----
+// ---- 2. 状态机单向迁移（64 对全矩阵 + 播种边 + stale-from + TypeError；R2.3 +declared→skipped、blocked→failed）----
 console.log('2. 状态机单向迁移')
 {
-  // 合法链：seed → dispatching → running → 四终态各达一次；dispatching→failed；failed→dispatching（重入）；declared→superseded（未派先废）。
+  // 合法链：seed → dispatching → running → 四终态各达一次；dispatching→failed；failed→dispatching（重入）；
+  // declared→superseded（未派先废）与 declared→skipped（R2.3 派发前跳过——skip 级联/run_if）各达一次。
   for (const to of ['done', 'failed', 'blocked', 'superseded']) {
     const j = createJournal({ storage: memStorage(), runId: 'r', now: clock() })
     assert.equal(j.appendStepState('s', null, 'declared').ok, true)
@@ -146,6 +147,10 @@ console.log('2. 状态机单向迁移')
     assert.equal(j.appendStepState('b', 'failed', 'dispatching').ok, true, 'failed→dispatching 放行（attempt 重入边）')
     assert.equal(j.getStepState('b').attempts, 2, '重派 attempts=2（含初派的总次数）')
     assert.ok(j.getStepState('b').lastDispatchAt > 0, '重派刷新 lastDispatchAt（cooldown 取数点）')
+    assert.equal(j.appendStepState('c', null, 'declared').ok, true)
+    assert.equal(j.appendStepState('c', 'declared', 'skipped').ok, true, 'declared→skipped 放行（R2.3 派发前跳过）')
+    assert.equal(j.getStepState('c').attempts, 0, 'skipped 步 attempts=0（未派）')
+    assert.equal(j.appendStepState('c', 'skipped', 'declared').ok, false, 'skipped 无出边（跳过即定）')
   }
   // attempts/lastDispatchAt 只在 →dispatching 时变化。
   {
@@ -159,8 +164,8 @@ console.log('2. 状态机单向迁移')
     assert.equal(j.getStepState('s').lastDispatchAt, ld1, '→running 保留 lastDispatchAt')
     assert.equal(j.getStepState('s').history.length, 3, 'history 逐迁移累积（播种算一条）')
   }
-  // 49 对全矩阵：10 条合法边放行（上面已验 9 条；P4-E 增补 blocked→dispatching 恢复边在本矩阵后单独验），
-  // 其余 39 对一律拒（illegal-transition，状态不动，不广播）。
+  // 64 对全矩阵：12 条合法边放行（原 10 条 + R2.3 的 declared→skipped 与 blocked→failed；
+  // P4-E 的 blocked→dispatching 恢复边在本矩阵后单独验），其余 52 对一律拒（illegal-transition，状态不动，不广播）。
   const WALK = {
     declared: [],
     dispatching: [['declared', 'dispatching']],
@@ -169,6 +174,7 @@ console.log('2. 状态机单向迁移')
     done: [['declared', 'dispatching'], ['dispatching', 'running'], ['running', 'done']],
     blocked: [['declared', 'dispatching'], ['dispatching', 'running'], ['running', 'blocked']],
     superseded: [['declared', 'dispatching'], ['dispatching', 'running'], ['running', 'superseded']],
+    skipped: [['declared', 'skipped']], // R2.3：跳过是终态，唯一入边在派发前
   }
   let illegalRows = 0
   let broadcastSeen = 0
@@ -187,9 +193,9 @@ console.log('2. 状态机单向迁移')
       illegalRows += 1
     }
   }
-  assert.equal(illegalRows, 39, '非法对恰 39（49 − 10 合法：原 9 条 + P4-E 的 blocked→dispatching；每行已各自断言拒绝不广播）')
+  assert.equal(illegalRows, 52, '非法对恰 52（64 − 12 合法：原 10 条 + R2.3 的 declared→skipped 与 blocked→failed；每行已各自断言拒绝不广播）')
   // P4-E 恢复边正向：blocked→dispatching 放行（问句答复后重派），attempts/lastDispatchAt 同 failed→dispatching 语义刷新；
-  // blocked 的其余去向（done/failed/superseded/…）仍无出边（上面 39 对矩阵已覆盖拒绝面）。
+  // blocked→failed（R2.3 的 E1.2 REJECT 边）正向 + blocked 的其余去向（done/superseded/skipped/running）仍拒（52 对矩阵已覆盖拒绝面）。
   {
     const j = createJournal({ storage: memStorage(), runId: 'r', now: clock() })
     assert.equal(j.appendStepState('s', null, 'declared').ok, true, '播种 declared')
@@ -201,9 +207,25 @@ console.log('2. 状态机单向迁移')
     assert.equal(j.appendStepState('s', 'blocked', 'dispatching').ok, true, 'blocked→dispatching 放行（P4-E 恢复重入边）')
     assert.equal(j.getStepState('s').attempts, 2, '恢复重派 attempts=2（含初派的总次数）')
     assert.ok(j.getStepState('s').lastDispatchAt > ld1, '恢复重派刷新 lastDispatchAt（超时窗口重开）')
-    assert.equal(j.appendStepState('s', 'blocked', 'done').ok, false, 'blocked→done 仍拒（恢复只能走重派）')
+    // R2.3 的 E1.2 REJECT 边与负例须从真 blocked 态出发——上一步已走 dispatching，用 fresh 步重走。
+    const walkToBlocked = (id) => {
+      assert.equal(j.appendStepState(id, null, 'declared').ok, true)
+      for (const [f, t] of [['declared', 'dispatching'], ['dispatching', 'running'], ['running', 'blocked']]) {
+        assert.equal(j.appendStepState(id, f, t).ok, true, `${id} 走到 blocked 经 ${f}→${t}`)
+      }
+    }
+    walkToBlocked('t')
+    assert.equal(j.appendStepState('t', 'blocked', 'failed').ok, true, 'blocked→failed 放行（R2.3 的 E1.2 REJECT 专用边）')
+    assert.equal(j.getStepState('t').attempts, 1, 'REJECT 失败收敛不重派（attempts 仍是问句那轮的 1）')
+    walkToBlocked('u')
+    assert.equal(j.appendStepState('u', 'blocked', 'done').ok, false, 'blocked→done 仍拒（恢复只能走重派或 REJECT）')
+    assert.equal(j.appendStepState('u', 'blocked', 'skipped').ok, false, 'blocked→skipped 仍拒（E1.2 REJECT 只走 failed）')
+    assert.equal(j.appendStepState('v', null, 'declared').ok, true)
+    assert.equal(j.appendStepState('v', 'declared', 'dispatching').ok, true)
+    assert.equal(j.appendStepState('v', 'dispatching', 'failed').ok, true)
+    assert.equal(j.appendStepState('v', 'failed', 'skipped').ok, false, 'failed→skipped 拒（skipped 只能从 declared 进）')
   }
-  // 播种边：null→declared 唯一；null→其余 6 态拒；重复播种拒。
+  // 播种边：null→declared 唯一；null→其余 7 态拒；重复播种拒。
   for (const to of JOURNAL_STATES.filter((s) => s !== 'declared')) {
     const j = createJournal({ storage: memStorage(), runId: 'r', now: clock() })
     const r = j.appendStepState('s', null, to)
@@ -241,7 +263,7 @@ console.log('2. 状态机单向迁移')
     assert.throws(() => j.recordEvent(42), TypeError, '非字符串事件 type 抛')
     assert.throws(() => j.markEngineSession(''), TypeError, '空 sessionId 抛')
     assert.throws(() => j.getStepState(''), TypeError, '空 stepId 查询抛')
-    ok('状态机：4 终态 + 重入边 + 40 对非法全拒 + 播种边唯一 + stale-from 双派拒 + TypeError 分轨')
+    ok('状态机：5 终态（skipped 无出边）+ 重入边 + R2.3 两新边正向 + 52 对非法全拒 + 播种边唯一 + stale-from 双派拒 + TypeError 分轨')
   }
 }
 
@@ -468,47 +490,65 @@ console.log('7. clock 注入')
   ok('clock 注入：at/lastDispatchAt/updatedAt/事件 at 全走注入时钟；缺省回 Date.now')
 }
 
-// ---- 8. record 版本字段（P1.2 第 8 条，lightflow passport_version 先例）----
+// ---- 8. record 版本字段（P1.2 第 8 条 + R2.3：白名单 {1,2} 与装载升戳）----
 console.log('8. record 版本字段')
 {
-  // 新 record 落盘带 version（emptyRecord 写 v1；与导出常量同源）。
+  // 新 record 落盘带 version（emptyRecord 写 v2；与导出常量同源）。
   const storage = memStorage()
   const j = createJournal({ storage, runId: 'run-ver', now: clock() })
   j.appendStepState('s', null, 'declared')
   const onDisk = JSON.parse(readRaw(storage))
   assert.equal(onDisk.version, JOURNAL_RECORD_VERSION, `新 record version=${JOURNAL_RECORD_VERSION}`)
-  // validateJournalRecord 三态：v1 过 / 无 version（旧形状）过 / 其他 version 不过。
-  const v1 = JSON.parse(readRaw(storage))
-  assert.deepEqual(validateJournalRecord(v1), v1, 'version=1 原样通过')
-  const legacy = v1
-  delete legacy.version
-  assert.deepEqual(validateJournalRecord(legacy), legacy, '旧 record（无 version 字段）兼容放行')
-  const v2 = { ...v1, version: JOURNAL_RECORD_VERSION + 1 }
-  assert.equal(validateJournalRecord(v2), null, '未来 version 不猜 → 形状不过')
-  assert.equal(validateJournalRecord({ ...v1, version: '1' }), null, 'version 非数字 → 形状不过')
-  // 装载路径：旧 record 可读 + console.warn 显式记迁移事实；重写落盘补 version。
-  const legacyStorage = memStorage()
-  legacyStorage.write(JSON.stringify(legacy))
-  const warns = []
-  const origWarn = console.warn
-  console.warn = (m) => warns.push(String(m))
-  try {
-    const jl = createJournal({ storage: legacyStorage, runId: 'run-ver', now: clock() })
-    assert.equal(jl.status().ok, true, '旧 record 装载不 torn（兼容放行）')
-    assert.equal(jl.getStepState('s').state, 'declared', '旧 record 步记账可读')
-    jl.appendStepState('s', 'declared', 'dispatching')
-    assert.equal(JSON.parse(readRaw(legacyStorage)).version, JOURNAL_RECORD_VERSION, '下次落盘补写 version')
-  } finally {
+  const base = onDisk
+  // validateJournalRecord 版本白名单 {1, 2}：无 version（第一代）过 / v1（七态旧形状）过 /
+  // v2（= 本版本）过 / 其余（未来、0、非数字）不过。
+  assert.deepEqual(validateJournalRecord(base), base, `version=${JOURNAL_RECORD_VERSION}（本版本）原样通过`)
+  const v1rec = { ...base, version: 1 }
+  assert.deepEqual(validateJournalRecord(v1rec), v1rec, 'version=1（七态旧形状）白名单放行')
+  const noVersion = { ...base }
+  delete noVersion.version
+  assert.deepEqual(validateJournalRecord(noVersion), noVersion, '旧 record（无 version 字段）兼容放行')
+  assert.equal(validateJournalRecord({ ...base, version: JOURNAL_RECORD_VERSION + 1 }), null, '未来 version 不猜 → 形状不过')
+  assert.equal(validateJournalRecord({ ...base, version: 0 }), null, 'version=0 不在白名单 → 形状不过')
+  assert.equal(validateJournalRecord({ ...base, version: '1' }), null, 'version 非数字 → 形状不过')
+  const withWarn = (storage2, runId) => {
+    const warns = []
+    const origWarn = console.warn
+    console.warn = (m) => warns.push(String(m))
+    const journal = createJournal({ storage: storage2, runId, now: clock() })
     console.warn = origWarn
+    return { journal, warns }
   }
-  assert.equal(warns.length, 1, `旧 record 装载恰记一条 warn（得到 ${warns.length}）`)
+  // 装载升戳·第一代（无 version 字段）：可读 + console.warn 恰 1 条；一次落盘补 version。
+  const legacyStorage = memStorage()
+  legacyStorage.write(JSON.stringify(noVersion))
+  const { journal: jl, warns } = withWarn(legacyStorage, 'run-ver')
+  assert.equal(jl.status().ok, true, '旧 record 装载不 torn（兼容放行）')
+  assert.equal(jl.getStepState('s').state, 'declared', '旧 record 步记账可读')
+  jl.appendStepState('s', 'declared', 'dispatching')
+  assert.equal(JSON.parse(readRaw(legacyStorage)).version, JOURNAL_RECORD_VERSION, '下次落盘补写 version')
+  assert.equal(warns.length, 1, `无 version 装载恰记一条 warn（得到 ${warns.length}）`)
   assert.ok(warns[0].includes('version'), `warn 记版本迁移事实：${warns[0]}`)
+  // 装载升戳·v1 → v2（R2.3 关键回归）：v1 record 可读 + warn 恰 1 条 + 一次落盘即升 2——
+  // 不升戳则 spread 续写永远以 v1 身份落盘，「下次落盘升 2」静默失败（镜像 legacy 补戳路径，
+  // 用 JOURNAL_RECORD_VERSION 常量不用字面量）。
+  const v1Storage = memStorage()
+  v1Storage.write(JSON.stringify(v1rec))
+  const { journal: j1, warns: warns1 } = withWarn(v1Storage, 'run-ver')
+  assert.equal(j1.status().ok, true, 'v1 record 装载不 torn（白名单放行）')
+  assert.equal(j1.getStepState('s').state, 'declared', 'v1 record 步记账可读')
+  j1.appendStepState('s', 'declared', 'dispatching')
+  assert.equal(JSON.parse(readRaw(v1Storage)).version, 2, '一次落盘即升 2（不以 v1 身份续写）')
+  assert.equal(JSON.parse(readRaw(v1Storage)).version, JOURNAL_RECORD_VERSION, '升戳值 = JOURNAL_RECORD_VERSION 常量')
+  assert.equal(warns1.length, 1, `v1 装载恰记一条 warn（得到 ${warns1.length}）`)
+  assert.ok(warns1[0].includes('version'), `v1 warn 记升戳事实：${warns1[0]}`)
   // 未来 version 的盘上 record → torn（shape-invalid），宁可 fail-closed 不静默误读。
+  // 回滚 known-limitation（R2.3 记档）：新版写的 v2 被旧版读 = 同款 torn——fail-closed 正确行为。
   const futureStorage = memStorage()
-  futureStorage.write(JSON.stringify({ ...v1, version: JOURNAL_RECORD_VERSION + 1 }))
+  futureStorage.write(JSON.stringify({ ...base, version: JOURNAL_RECORD_VERSION + 1 }))
   const jf = createJournal({ storage: futureStorage, runId: 'run-ver', now: clock() })
   assert.deepEqual([jf.status().ok, jf.status().torn, jf.status().reason], [false, true, 'shape-invalid'], '未来 version record → torn')
-  ok(`record 版本字段：新 record version=${JOURNAL_RECORD_VERSION} + 旧 record 无版本兼容放行（warn 恰 1 条、重写补版本）+ 未来版本 torn`)
+  ok(`record 版本字段：新 record version=${JOURNAL_RECORD_VERSION} + 白名单{1,2}（v1/v2/无 version 过、未来/0/非数字 torn）+ 无 version 与 v1 两路装载升戳（warn 恰 1 条、一次落盘升 2）+ 未来版本 torn`)
 }
 
 console.log(`\n引擎 journal 测试（S2 门：T3.4-torn 半边 + T3.5 journal 侧）：${passed} 项全过`)

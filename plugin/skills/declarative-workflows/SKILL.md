@@ -368,6 +368,12 @@ hole 是**答案**通道，不是**代码**通道——原表面"按发现生长
 路径**（§11：`stepId + sha256(prompt)` 逐字匹配按步导入）；② 脚本侧把可调的东西做成**挂起
 答复**或走声明路径，别把常调常数焊死进 ask 之前的字节。
 
+**验收判据模板（墙钟归一化，W1.3）**：验收 run 的判据行 = 每步
+`detectOverheadMs = terminalAtIso − 末产物 mtime`，gate 为每步 `0 ≤ detectOverheadMs ≤ 30_000`
+（负值 = done 判定先于产物落定 = P1.1 回归信号，直接 FAIL；无产物步（清理步）以 journal done
+迁移 history 尾条 `at` 为锚，同上限）；墙钟总量降级为记录项，不进退出码——试点验收核对器
+按退出码裁决（工具为 evidence 试点件，不随本 skill 分发）。
+
 ## 10. 完整范例
 
 3 步：评审（扇出逐项链）→ 确认（新鲜眼睛）→ 门禁（F.run）→ 报告形状 return。
@@ -447,15 +453,17 @@ return {
 
 ## 11. 简单路径：声明（降级章）
 
-脚本管复杂编排；**简单流程用声明**——纯数据 DAG，换来的好处是 amend 按步便宜重跑与直渲
-可视化。声明是**纯数据**：一个 `runId` 加一个 `steps` 数组，没有脚本字段。每步必填三样
+脚本管复杂编排；**多步简单流程用声明；单步一律直派**（例外：需要 hole/escalation/确定性门禁，见下「补偿与条件模式」段）——声明是纯数据 DAG，换来的好处是 amend 按步便宜重跑与直渲
+可视化；单步任务起 run 的编排开销（调度器+journal+子会话）通常不划算，引擎校验通过时会给出经济门禁警告提示。声明是**纯数据**：一个 `runId` 加一个 `steps` 数组，没有脚本字段。每步必填三样
 `stepId`、`prompt`、`deps`，可选四样 `schema?`、`agent?`、`model?`、`outputs?`（产出落盘
 契约，见下），外加两个预算 `maxAttempts?`（默认 3，含初派的总尝试上限）/
 `timeoutMs?`（默认 900000ms）。核心纪律（详情见 git 历史里上一代 SKILL.md 全文与本目录
 `examples/visual-gate-repair-loop/` 的完整声明示例）：
 
 - **deps 是唯一控制流；步间数据流两条正道**：无环、无自指、无未知引用；调度按拓扑序就绪集。
-  没有 if / 循环——deps 只管**调度**（谁先谁后）。步间数据流 = **数据面引用**（小数据，
+  循环仍然没有；deps 只管**调度**（谁先谁后），分支与补偿语义走 `trigger_rule` 三档 join、
+  `run_if` 条件执行与 skipped 终态（含失败才收尾的补偿清理步——见本节末「补偿与条件模式」段，
+  R2.1/R2.2/R2.3/R2.4）。步间数据流 = **数据面引用**（小数据，
   ≤32KiB）或**盘上文件总线**（大数据 / 无 schema 步）。数据面引用写 `{{outputs.<stepId>}}`
   （整对象）或 `{{outputs.<stepId>.<key>}}`（恰一层 key）：被引用步必须声明 `schema`（无
   schema 步无结构化产出可引用）且在本步 deps 的传递闭包内；词法无空白容差（`{{ outputs.x }}`
@@ -496,10 +504,59 @@ return {
   （TypeError）——上游内容将变而下游已按旧上游落账；先 drop 下游（交接里不点名，已开始步
   反正按旧身携带）或改完再交。
 - **escalation（声明版）**：步产出 `{question,…}` 形状挂起问人，依赖分支停、兄弟继续
-  （脚本路径是顺序 await 全停，§7——两版语义不同，别混）。
+  （脚本路径是顺序 await 全停，§7——两版语义不同，别混）。答复通道保留字（E1.2）：
+  拒绝走结构化字段 `reject:true`（主通道，正当数据恰为 "REJECT" 不误触）；纯文本旧形状
+  全词 `REJECT`（大小写不敏感）降级识别为拒绝——负例只留 `REJECTED`。拒绝 = 步 failed
+  （stamp rejected-by-operator，**不计熔断**），下游按 trigger_rule 级联；可选步级
+  `answer_schema` 校验答复（不过只记 escalation-invalid，同答复重拉不计数，重答 3 次耗尽
+  才 failed 计熔断）。
 - **登记**：声明文件顶层带 `"kind": "engine-run"`，走同一 `review_gate.register`（文件自带
   kind，无需参数）；可视化 steps+deps 直渲 DAG（M2.5 规划中）。
 - **模型**：只在用户点名时写 `model`，按宿主原样 id 编码 `{providerID, id, variant?}`。
+
+### 补偿与条件模式（R2.1–R2.5；v5 轮新增）
+
+- **trigger_rule 三档 join**（步级可选 `trigger_rule`，缺省 `all-succeeded`；对直接 deps 判
+  就绪）：`all-succeeded` 全部 done 才跑（现行为，逐位不变）；`any-succeeded` ≥1 dep done
+  即跑（其余前驱继续跑，不取消）；`all-done` 全部 deps 到终态（done/failed/superseded/
+  skipped）即跑——**无论成败**，这是补偿/清理步的载体：上游失败也照跑收尾（run 级仍是
+  failed，清理步成功不改判）。`any-succeeded`/`all-done` 必须带 ≥1 个 dep（空 deps 编译错）。
+- **run_if 条件执行**（步级可选 `run_if` 字符串表达式，R2.2）：只引用**步态**不引用 output。
+  操作数 = `<stepId>`（bare ≡ 到终态且未被跳过）或 `<stepId>:done|:failed|:skipped|:superseded`；
+  运算符 `!` > `&&` > `||`，支持括号；表达式内引用的 stepId 禁含 `:`。上限：表达式 ≤256 字节 /
+  AST 节点 ≤64 / 括号深度 ≤8。引用的 stepId 必须 ∈ 本步 deps 的传递闭包（闭包外编译错）。
+  求值在 join-ready 之后：引用步未全终态 → 步停 declared 延迟求值（**不是 false**）；
+  true → 派发；false → skipped（skip 级联随之）。典型组合：`trigger_rule:"all-done"` +
+  `run_if:"main:failed"` = 只在失败时跑的清理步。
+- **skipped 终态**（journal 八态之一；只发生在派发前，无出边）。生产者恰三个：①run_if 条件
+  表达式求值 false（R2.2）；②skip 级联：dep skipped 且无失败在场时，`all-succeeded`
+  下游递归 skipped（事件 via=cascade）；③any-succeeded 步全 deps 终态且无 done：全 skipped
+  → skipped（via=any-succeeded-exhausted）。skipped 链是纯「不需要」——**不算失败**：
+  finish 的 failed 判据只看 failed/superseded，全 skipped 的 run 级仍 completed。
+- **失败级联不变**：dep failed/superseded 时 `all-succeeded` 下游照旧 superseded（判据=
+  该步直接 deps 含 failed/superseded，不看整链历史）；`any-succeeded`/`all-done` 下游不废，
+  留 declared 等 join。
+- **补偿清理步模式**（R2.4 验收件的模式化形态；「失败才收尾」的标准写法）：
+  `{ "stepId": "cleanup", "deps": ["main"], "trigger_rule": "all-done", "run_if": "main:failed" }`——
+  `all-done` 保证 main 到终态（成败都算）就绪，`run_if` 决定门开合：main 失败 → 照跑收尾
+  （run 级仍 failed，清理步成功不改判）；main 成功 → run_if 假 → 清理步 skipped（不算失败）。
+  清理步自身失败按**普通失败**同轨处理：计连续失败、可触发熔断（run blocked），无特殊豁免。
+  同一失败上游可挂多个载体（各挂各的 `run_if` 态标签，如 `audit:"q:failed"` 与
+  `report:"q:superseded"`），按各自门开合。问句被拒（REJECT）等上游以 failed 终态落账时，
+  本模式原样适用。
+- **续跑与打捞**：journal 里的 skipped 步零 driver 调用可续跑（调度器预扫把已终态步种子进
+  重评队列——其下游按级联收敛 skipped 或按 join 派发；运行中 hole 交的新步同样入队）。
+  resume 把 skipped 列独立第三桶（不重驱动）；amend 只导入 done——skipped 不导入，新 run
+  按级联/run_if 重评；打捞报告把 skipped 计入「其余步清点」与 completed 口径
+  （done/skipped 占满即 completed），面板/报告 DAG 各有 skipped 桶着色。
+- **「单步不起 run」路由规则**（R2.5 平凡声明经济门禁；与 §11 开头路由句衔接防打架）：
+  `steps` 只有一步且无 deps、无 schema、无 outputs、无 run_if（E1.1 起也无
+  `answer_schema`）= **平凡声明**——单步任务起 run 的编排开销（调度器+journal+子会话）通常
+  不划算，建议直接派发，不起 run。引擎校验通过时对平凡声明追加一条经济门禁**警告**（只走
+  console，不进 journal/事件面/注册表/快照；**不阻断**——单步 + 挂起问人（hole/escalation）
+  或确定性门禁是合法场景，警告照给、run 照跑）。抑制元任一在场（deps / schema / outputs /
+  run_if / `answer_schema`）即非平凡，无警告；dry-run 首行规模判读行同此判据
+  （平凡 → 「直线单步：建议不起 run，直接派发」；非平凡 → 「编排形状合理」）。
 
 ## 12. 补段（hole patch）：脚本失败后的机械化修订（C2，2026-11-23）
 

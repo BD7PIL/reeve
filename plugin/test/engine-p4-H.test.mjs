@@ -486,4 +486,107 @@ console.log('8. pull 抛错吞掉')
   ok('pull 抛错：本轮吞掉、run 照常完成、零 hole 审计')
 }
 
-console.log(`\n引擎 P4-H hole 测试（T4.2 门：在飞不动/差量正确 + 新步序/叠加/去重/非法面）：${passed} 项全过`)
+// ---- 9. R2.3 hole×skipped：skipped 步 pinned 不重派 + stale 闭包含 skipped 不误拒 ----
+console.log('9. R2.3 hole×skipped（pinned 不重派 / 陈旧防护不误拒）')
+{
+  // 两断言都需要预种子 journal（rig 的 storage 是夹具私有），故手工装具（rig 同 idiom）。
+  const seededRig = ({ runId, storage, steps, scenarios, now, hole, events }) => {
+    const runEvents = []
+    const journal = createJournal({ storage, runId, now })
+    const driver = createDriver('mock', { scenarios, now })
+    const p = run({ runId, steps }, { journal, driver, hole, events, now, onEvent: (e) => runEvents.push(e) })
+    return { p, journal, driver, runEvents }
+  }
+  // 断言一：skipped 步在 hole 交接中被新计划点名 → started() 按非 declared 兜全态 → pinned
+  // 按旧身冻结（不重派、不复活）；added 新步依赖该 skipped 步时照常按 skip 级联收敛（A1）。
+  {
+    const storage = memStorage()
+    const seedJournal = createJournal({ storage, runId: 'run-p4h-skip', now: manualClock(1_000) })
+    seedJournal.appendStepState('s1', null, 'declared')
+    seedJournal.appendStepState('s1', 'declared', 'skipped', { reason: 'seed' })
+    seedJournal.appendStepState('w', null, 'declared')
+    const bus = makeEvents()
+    let stage = 0
+    // 交接稿点名 skipped 的 s1（异内容）+ 新增 n(deps s1)——n 应按 skip 级联收敛 skipped。
+    const holeDecl = {
+      runId: 'run-p4h-skip',
+      steps: [{ stepId: 's1', prompt: `${P('s1')}（交接稿想改它）`, deps: [] }, step('n', ['s1']), step('w')],
+    }
+    const seeded = seededRig({
+      runId: 'run-p4h-skip',
+      storage,
+      steps: [step('s1'), step('w')],
+      scenarios: [sc('w', [{ status: 'running' }, { status: 'done', text: 'W 完' }])],
+      now: manualClock(20_000),
+      events: bus.events,
+      hole: { pull: () => (stage === 1 ? holeDecl : null) },
+    })
+    await until(() => createIds(seeded.driver).length >= 1, 'w 派发（s1 预扫种子已 skipped）')
+    assert.equal(seeded.journal.getStepState('s1').state, 'skipped', '续跑现场：s1 skipped（种子）')
+    stage = 1
+    bus.feed(idleEv()) // poll w → running（在飞保 run 不收口）；本轮 loop-top applyHole 应用交接
+    await until(() => seeded.runEvents.some((e) => e.type === 'hole'), '交接应用')
+    assert.equal(seeded.journal.getStepState('s1').state, 'skipped', 'skipped 步被点名 → 仍 skipped（pinned 冻结，不重派不复活）')
+    assert.equal(createIds(seeded.driver).filter((c) => c === P('s1')).length, 0, 's1 零 create（skipped 不重派）')
+    const holeEvent = journalEventsOf(storage, 'hole').at(-1)
+    assert.ok(holeEvent.payload.pinned.includes('s1'), 's1 进 pinned 清单（started() 按非 declared 兜全态——hole.js 零改动成立）')
+    assert.deepEqual(holeEvent.payload.added, ['n'], 'n 播种 added')
+    assert.equal(seeded.journal.getStepState('n').state, 'skipped', 'A1：hole 新增步 n(deps s1=skipped) 播种后入重评队列 → skipped②')
+    bus.feed(idleEv())
+    const out = await settle(seeded.p)
+    assert.equal(out.status, 'completed', 'skipped 链不算失败 → completed')
+    assert.deepEqual([out.completed, out.skipped], [['w'], ['s1', 'n']], 'n 零 driver 收口 skipped')
+    ok('R2.3 hole×skipped 断言一：skipped 步 pinned 不重派不复活 + added 新步按 skip 级联收敛')
+  }
+  // 断言二：R.1⑦ 陈旧防护零改动——stale 闭包含 skipped 步不误拒（拒绝判据只认已 done 的
+  // stale 下游；skipped 步在 stale 闭包内如实携带、不触发 TypeError）。
+  {
+    const storage = memStorage()
+    const seedJournal = createJournal({ storage, runId: 'run-p4h-stale-skip', now: manualClock(1_000) })
+    for (const [from, to, payload] of [
+      [null, 'declared'],
+      ['declared', 'dispatching'],
+      ['dispatching', 'running', { sessionId: 'sess_u' }],
+      ['running', 'done', { sessionId: 'sess_u', result: { text: 'U' }, output: { v: 1 } }],
+    ]) {
+      seedJournal.appendStepState('u', from, to, payload)
+    }
+    seedJournal.appendStepState('d1', null, 'declared')
+    seedJournal.appendStepState('d1', 'declared', 'skipped', { reason: 'dep-skipped', via: 'cascade' })
+    const bus = makeEvents()
+    let stage = 0
+    // 现场编排：u done（种子续跑）；d1(deps u) skipped（种子）；交接把 u 列入 changed（异内容）。
+    // d1 引用闭包含 u（prompt 引用 {{outputs.u}}）→ stale 闭包 = {u, d1}；d1 是 skipped 非
+    // done → staleDone 空 → 交接放行（若把 skipped 当 done 会误拒——零改动回归锚）。
+    const holeDecl = {
+      runId: 'run-p4h-stale-skip',
+      steps: [{ stepId: 'u', prompt: `${P('u')}（changed：上游意图变）`, deps: [], schema: { type: 'object' } }, { stepId: 'd1', prompt: '读 {{outputs.u}} 再说', deps: ['u'] }, step('tail')],
+    }
+    const seeded = seededRig({
+      runId: 'run-p4h-stale-skip',
+      storage,
+      steps: [step('u', [], { schema: { type: 'object' } }), { stepId: 'd1', prompt: '读 {{outputs.u}} 再说', deps: ['u'] }, step('hold')],
+      scenarios: [sc('hold', [{ status: 'running' }, { status: 'running' }, { status: 'done', text: 'H 完' }]), sc('tail', [{ status: 'done', text: 'T 完' }])],
+      now: manualClock(30_000),
+      events: bus.events,
+      hole: { pull: () => (stage === 1 ? holeDecl : null) },
+    })
+    await until(() => createIds(seeded.driver).length >= 1, 'hold 派发（u done 零 create、d1 种子 skipped）')
+    assert.equal(seeded.journal.getStepState('u').state, 'done', 'u 从 journal 续跑 done')
+    assert.equal(seeded.journal.getStepState('d1').state, 'skipped', 'd1 种子 skipped（stale 闭包成员是非 done 终态）')
+    stage = 1
+    bus.feed(idleEv()) // poll hold → running（在飞保 run 不收口）；本轮 loop-top applyHole 应用交接
+    await until(() => seeded.runEvents.some((e) => e.type === 'hole'), '交接应用（未被陈旧防护误拒）')
+    assert.equal(seeded.journal.getStepState('u').state, 'done', 'changed 的 u 已 done → pinned 按旧身冻结（R.1⑦ 拒绝判据只打未开始 changed，已开始照旧不动）')
+    bus.feed(idleEv()) // poll hold → running
+    bus.feed(idleEv()) // poll hold → done；loop-top 派 tail
+    await until(() => createIds(seeded.driver).length >= 2, 'hold done 后交接稿 tail 派发')
+    bus.feed(idleEv())
+    const out = await settle(seeded.p)
+    assert.equal(out.status, 'completed', 'stale 闭包含 skipped 不误拒 → run 照常收口')
+    assert.equal(out.steps.tail.text, 'T 完', '交接稿新步照常跑完（陈旧防护放行的正面证据）')
+    ok('R2.3 hole×skipped 断言二：R.1⑦ 陈旧防护零改动——stale 闭包含 skipped 不误拒（hole 事件在盘为证）')
+  }
+}
+
+console.log(`\n引擎 P4-H hole 测试（T4.2 门：在飞不动/差量正确 + 新步序/叠加/去重/非法面 + R2.3 skipped 两断言）：${passed} 项全过`)
