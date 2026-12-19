@@ -1,3 +1,12 @@
+# REEVE（已归档 — 资产仓库）
+
+> **ARCHIVED 2026-12-19**：本项目按 R11 治理原则完成清仓——编排/路由/审查回路/记忆机械归 openchamber，模型层出边界。
+> **现身份：资产仓库，无发行物。**
+> - 9 纪律人格 → `../control-plane/.config/opencode/agent/`（junction 至 ~/.config/opencode/agent）
+> - skills/review 64 rubric → `../control-plane/.agents/skills/review/`
+> - 代码封存 tag：`gate-final`（GATE 0.2.9 终态）、`engine-final`（dynamic-workflow 0.4.2 终态）；npm 0.4.2 留档不再更新
+> - 退役前历史与裁定全文：`../HANDOFF.md`（agent-infra 根）
+
 # REEVE
 
 **A self-owned multi-agent orchestration layer for OpenCode v2.**
