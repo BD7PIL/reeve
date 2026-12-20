@@ -6,7 +6,7 @@ export default {
   id: 'probe-http-hooks',
   async setup(ctx) {
     const fs = await import('node:fs')
-    const log = (l) => { try { fs.appendFileSync('/tmp/reeve-http-hook-probe4.jsonl', JSON.stringify(l) + '\n') } catch {} }
+    const log = (l) => { try { fs.appendFileSync('/tmp/reeve-http-hook-probe4.jsonl', `${JSON.stringify(l)}\n`) } catch {} }
     let rewrote = 0
     await ctx.session.hook('http.request', async (ev) => {
       try {

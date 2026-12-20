@@ -1,14 +1,9 @@
 # REEVE
 
-**在 OpenCode v2 上自有的多智能体编排层。**
+> **以英文版 README 为准，本文件可能滞后。**
 
-REEVE 管三件事，这三件事合起来就是它的名字：
-
-| 干什么 | reeve 的历史含义 |
-|---|---|
-| 把活派给不同的专家 agent | 派工 |
-| 自持子任务台账，知道谁在跑、谁死了 | 管账 |
-| 不接受 subagent 自述，亲自拿产物验收 | 验活 |
+**OpenCode v2 的内容+门禁插件。** 四个人格、64 份 review rubric、一道 plan 门禁——
+只管注册与纪律，不管模型路由。
 
 （shire reeve → sheriff：监督并管账的地方官。）
 
@@ -16,166 +11,138 @@ REEVE 管三件事，这三件事合起来就是它的名字：
 
 ## 它是什么
 
-一个 OpenCode v2 插件 + 一个可选的 OpenChamber 面板。它补齐 v2 缺的那几件事——
-子任务状态、静默死亡、并发上限、墙钟超时——并且**绝不写 `agents.*.model`**（那是面板的键）。
+REEVE 是一个 OpenCode v2 插件。它只带三种内容与一道门禁，别无其它：
 
 ```
-GATE       插件内的代理层：路由 / 回退链 / 台账 / 模型目录
-编排层     8 个 subagent + 1 个可见的 foreman、review skill、派工纪律
-记账层     子任务台账、并发闸门、超时、跨重启对账
-审查层     独立 diff 审查（固定 rubric）
-面板       OpenChamber 扩展：链 / 统计 / 台账 / 免费车道
+4 个人格     foreman（主位）+ critic / advisor / reviewer（隐藏 subagent）
+1 个 skill   review——64 份语言/框架 rubric，配一张机器校验的规则映射
+plan-gate    方案评审门禁，拦 exec 类工具（纯 JS，opt-in）
 ```
 
-GATE 是插件里的纯 JS：**没有代理二进制、没有独立服务、没有 Bifrost/9router**
-（后两者已分别在 0.1.8/0.1.5 退役）。
+**没有代理层、没有模型路由、没有回退链、没有面板**——engine、GATE、编排面板已在
+0.5.0 一并退役。本插件也**绝不写 `agents.*.model`**：模型选择属于宿主配置层。人格只
+是行为，指向哪台模型由你自己定。
 
-## 环境要求
+## 装法
 
-- Node.js **>= 22**
-- OpenCode **v2**（实测 2.0.32 与 2.1.3）
-- OpenChamber **>= 2.3.3**（面板；实测 2.5.0）
-- `~/.local/share/opencode/auth.json` 里至少一个 provider 凭据
+要求：Node.js **>= 22**，OpenCode v2。
 
-## 安装
+### npm 包
 
-### 1. 引擎插件
+```sh
+npm install -g @bd7pil/reeve@0.5.0
+```
 
-在 `~/.config/opencode/opencode.jsonc`（或 `opencode.json`）里加：
+### 引擎配置
+
+把插件加进 `~/.config/opencode/opencode.jsonc`（或 `opencode.json`）：
 
 ```jsonc
 {
-  "model": "reeve/standard",
-  "plugins": ["@bd7pil/reeve@0.2.1"]
+  "plugins": ["@bd7pil/reeve@0.5.0"]
 }
 ```
 
-- **`model` 必需**。不写的话，裸 `opencode run` / 新 composer 会话可能用引擎默认模型，
-  静默绕过 GATE。`reeve/standard` 是成本优先的默认；想换可用
-  `reeve/pro` / `reeve/flash` / `reeve/multimodal` / `reeve/free`（免费池专用，永不花钱）。
-  0.2.0 移除了 `reeve/manual`
-  单目标档位——要指定模型就在 composer 里直接选。
-- 插件自己注册五个档位和全部 agent，并在首次启动时补 `providers.reeve`
-  （`http://127.0.0.1:18080/v1`）；只加不改、先备份、保留注释。
-- 默认 GATE 端口 **18080**。如果 8080 被占用，显式写：
+或带 options（下面这份同时把 plan 门禁的总开关打开——是否对项目生效见
+[plan-gate](#plan-gate)）：
 
 ```jsonc
 {
-  "model": "reeve/standard",
   "plugins": [
-    { "package": "@bd7pil/reeve@0.2.1", "options": { "gate": { "enabled": true, "port": 18080 } } }
-  ],
-  "providers": {
-    "reeve": {
-      "package": "@ai-sdk/openai-compatible",
-      "settings": { "baseURL": "http://127.0.0.1:18080/v1" }
+    {
+      "package": "@bd7pil/reeve@0.5.0",
+      "options": {
+        "agents": { "hideBuiltins": false },
+        "planGate": { "enabled": true }
+      }
     }
-  }
+  ]
 }
 ```
 
-### 2. OpenChamber 面板（可选但推荐）
+四个人格与 review skill 由插件自行注册（宿主已有配置优先——注册只补缺），不动你的
+`model` 行。
 
-Settings → Extensions，安装：
+## 四个人格的分工
 
-- **可自更新（git）**：`https://github.com/BD7PIL/reeve#reeve`
-- **固定 zip**：`https://github.com/BD7PIL/reeve/releases/download/reeve-latest/reeve.zip`
+| 人格 | 模式 | 职责 |
+|---|---|---|
+| **foreman** | primary | 缺省主位编排者。每条消息先过意图闸门；小任务走快车道（自己动手、自己验收）；大任务走 grill → plan → review → delegate → verify。 |
+| **critic** | 隐藏 subagent | 计划评审。多轮 × 多角度，默认立场是不通过。只读。 |
+| **advisor** | 隐藏 subagent | 对抗性顾问。方案看似定局时，找出它最可能失败的那个假设与代价。只读。 |
+| **reviewer** | 隐藏 subagent | 代码审查。只审 diff（不审方案），返回结构化评论（severity / category / path / 行号 / 锚点）。只读。 |
 
-装完授权 `sessions` + `filesystem`。面板只读快照和 GATE 配置，不会启动会话或发 prompt。
+三个 subagent 是 `hidden`（宿主界面与 `@` 提及列表都不列），插件把名册补回
+`subagent` 工具描述——人看不见，模型看得见（`plugin/src/roster.js`）。
 
-## 档位与 agent
+**模型在宿主侧配置。** 插件不给任何 agent 写 `model` 键；给人格派哪台模型，写在你
+自己的 OpenCode / OpenChamber 配置里。
 
-| 档位 | 链 | agent | 用途 |
-|---|---|---|---|
-| `reeve/pro` | `reasoning` | planner / advisor / critic | 最强推理；文本优先 |
-| `reeve/standard` | `standard` | executor / reviewer | 通用中型，支持图片 |
-| `reeve/flash` | `free-first` | scout / librarian | 免费优先，失败走付费 |
-| `reeve/multimodal` | `vision` | looker | 磁盘图片/PDF；也是图片改道链 |
-| `reeve/free` | `free-only` | —（要钉自己改 frontmatter） | 免费池专用；池空/全败 502，永不落付费 |
+## review skill
 
-档位元数据（成本、上下文/输出上限、发布时间）按**链首跳**动态填充——面板里改链，
-composer 弹层跟着变；模型目录查不到的字段整体省略，不编数。
+一个 skill（`review`），64 份 rubric——每种语言/框架/配置格式一份——配一张机器校验
+的规则映射（`plugin/skills/review/review-map.json`）。CI 有门禁
+（`scripts/check-review-map.mjs --check`）：映射里列的文件都在、盘上的 rubric 都在映射里、
+自动选择的 glob 不冲突、`SKILL.md` 里的生成表与映射一致。
 
-`foreman` 是唯一可见的主编排 agent，跟随会话选择的模型（顶层默认 `reeve/standard`）。
+## plan-gate
 
-`looker` 是 hidden、只读的子代理，只处理**磁盘路径**的图片/PDF；粘贴图片由 GATE 直接改道。
+横在「方案评审过」与「exec 类工具可跑」之间的一道门。裁判可以是模型，判决执行必须是代码。
 
-默认链（面板可编辑；配置在 `~/.config/opencode/reeve/fallback.jsonc`）：
+- **项目级 opt-in。** 缺省 **dormant**：`options.planGate.enabled` 不是字面 `true` →
+  一个钩子都不挂、一个调用都不拦、一个字节都不记。
+- **入域。** 会话因评审派发而入域：观测到向评审 agent（缺省 `critic`）的 `subagent`
+  派发时，把方案文件当时盘上字节的哈希写进 store。从不派评审的会话永不被拦——项目
+  opt-in 不会锁死不需要方案评审的活。
+- **门。** exec 类工具（matchers，缺省 `["shell", "execute"]`，`options.planGate.matchers`
+  可覆盖）在 `execute.before` 被拦。此刻重读方案文件重哈希（TOCTOU）：哈希与一条
+  **pass** 判决对上 → 放行；字节变过、没有判决、轮次耗尽（cap 3）、解析失败 → deny，
+  fail-closed。
+- **判决只采集，不自报。** 派发的真实结果由 `execute.after` 采集；评审方与被评审方都
+  报不了判决。唯一的人工解锁是 override（重建 store + rounds 归零），不经任何 agent
+  可达路径。
+- **状态。** store：`~/.reeve/plan-gate/<rootSessionId>.json`。一根会话一个文件；文件
+  存在即该会话已入域。pending 条目 30 分钟过期。
 
-- `standard`：zhipu glm-5.3-flash → lmuai glm-5.3-flash → 免费 → deepseek
-- `reasoning`：zhipu glm-5.3 → deepseek → lmuai glm-5.3-flash → 免费
-- `free-first`：免费 → zhipu glm-5.3-flash → lmuai → deepseek
-- `free-only`：只有免费池（`[@free]`）——池空或全败就 502，永不落到付费
-- `vision`：zhipu glm-5.3-flash → lmuai → 免费 → deepseek
+`options.planGate` 选项：
 
-## 图片
+| 选项 | 缺省 | 含义 |
+|---|---|---|
+| `enabled` | `false` | 必须字面 `true` 才挂任何钩子 |
+| `matchers` | `["shell", "execute"]` | 要拦的 exec 类工具名 |
+| `reviewers` | `["critic"]` | 派发给谁算评审 |
+| `planPath` | 项目根 `PLAN.md` | 缺省 artifact 路径 |
+| `storeDir` | `~/.reeve/plan-gate` | store 目录（测试用它隔离） |
 
-五个档位都声明 image，引擎不会在 GATE 看到附件前把它剥掉。`reasoning` 收到图片时，
-GATE 只把**这一次请求**改走 `vision`；会话模型和 composer 选择都不变，文本请求仍走 GLM-5.3。
-
-OpenCode v2 里粘贴图片没有文件路径（base64 存在会话库里）；纯文本模型只能看到错误文本，
-内置 `subagent` 工具也不能带附件。所以粘贴图由代理层改道，`looker` 只负责磁盘路径。
-
-## 免费车道
-
-链里可以写 `@free`。请求时 GATE 从 OpenCode Zen / OpenRouter 发现免费模型，
-按 `https://models.dev/api.json` 的 `modalities.input` 过滤（6 小时 TTL，失败保留上一份好数据），
-最多展开 `free.max` 个。`require_image: true` 时只保留能吃图的免费模型；元数据拿不到就直接走付费，
-不会猜纯文本模型。免费模型失败按全局冷却（默认 3 次 → 600 秒）。
-
-Bifrost 和 9router 已退役，免费路由是 GATE 原生实现。
+门禁侧未知错误 → deny（fail-closed）；采集侧未知错误 → 不落记录、吵日志。deny 通过
+`execute.before` **抛出**送达——opencode 2.6.x 的钩子失败通道是 promise rejection，
+仅返回的错误对象会被引擎静默丢弃（`plugin/src/index.js` 适配注记 §1.14）。
 
 ## 文件与状态
 
 | 路径 | 是什么 |
 |---|---|
-| `~/.config/opencode/opencode.jsonc` | 引擎配置（插件 + `model`） |
-| `~/.config/opencode/reeve/fallback.jsonc` | GATE 链/provider/free 策略（面板可编辑） |
-| `~/.reeve/ledger.json` | 面板读的只读快照 |
-| `~/.reeve/gate.jsonl` | GATE 请求台账（不含密钥） |
-
-## 升级注意
-
-- 0.2.5 新增 `reeve/free` 档位与 `free-only` 链。用户级 `fallback.jsonc` 是**整文件覆盖**
-  打包默认（不做逐键合并），已有这份文件的机器要手动补两个键：
-  `chains["free-only"] = { "targets": ["@free"] }` 和 `chain_for_model["reeve/free"] = "free-only"`，
-  否则选 `reeve/free` 会 404。改前先备份。
-- 删掉配置里的 per-agent `model` 覆盖；agent 定义由插件负责。
-- `reeve/coding` 已不存在，改用 `reeve/standard`。
-- 0.2.0 移除了 `reeve/manual` 档位和 manual 链。默认用 `reeve/standard`，要指定模型就在
-  composer 里直接选。删掉 `fallback.jsonc` 里的 `manual` 链、`agents.foreman`、
-  `chain_for_model["reeve/manual"]`，把 `"model": "reeve/manual"` 改成 `reeve/standard`；
-  配置没清干净时插件启动会打警告。
-- 删掉旧的 `free.image_models` 静态列表；图片过滤已改为动态。
-- Bifrost/9router 的配置、二进制、自启项都已过时，直接删。
-- 顶层 `model` 仍然必需。
+| `~/.config/opencode/opencode.jsonc` | 引擎配置（plugins 数组） |
+| `~/.reeve/plan-gate/<rootSessionId>.json` | plan-gate store（一根会话一个） |
+| 项目根 `PLAN.md` | 被评审的方案文件（缺省） |
 
 ## 开发
 
 ```bash
 npm install
-npm --prefix plugin test             # 10 个测试文件，194 项断言
-npm run test:coverage                # 覆盖率硬门槛
-npm run lint
-npm --prefix extensions/reeve run build
-node extensions/reeve/scripts/audit.mjs --fixture   # 40 项 UI 审计
+npm run lint                                              # biome（范围见 biome.json）
+npm --prefix plugin test                                  # 插件测试（纯 node，零依赖）
+node scripts/check-review-map.mjs --check                 # review rubric 映射门禁
+node scripts/check-public-tree.mjs --root . --exclude docs --exclude .zcode   # 公开树门禁
 ```
 
-CI 跑 lint、插件测试（Ubuntu 22/24 + Windows 24）、覆盖率、扩展构建/产物一致性、UI 审计、
-配置样板和公开树门禁。发布用 npm Trusted Publishing（OIDC）+ SLSA provenance。
-发布记录见 [CHANGELOG.md](CHANGELOG.md)。
+CI（`.github/workflows/ci.yml`）只跑这四样：biome lint、插件套件（node 22 + 24）、两道
+门禁。发布由 `.github/workflows/publish.yml` 在 `v*` tag 触发，走 npm Trusted
+Publishing（OIDC）+ SLSA provenance。发布说明见 [CHANGELOG.md](CHANGELOG.md)。
 
-开发记录（PLAN / HANDOFF / PROGRESS / research）只留在私有开发树，不在公开仓库；
-公开文档只链接本仓库里存在的文件。
+原编排扩展已归档到 `archive/reeve`（原样保留，只作历史）。
 
-## 已知限制
+## 许可证
 
-- 免费模型目录和限流会变，可用性是 best-effort。
-- 第三方中转可能有额度/缓存问题；默认链保留可核对的官方付费兜底。
-- 图片改道需要 GATE 启用；PDF/视频没有声明，先转文本或抽文本。
-- 审查 subagent 的误报率还没有长周期统计。
-
-## 许可
-
-REEVE 是 MIT。外来内容见 [LICENSE](LICENSE) 和 [NOTICE.md](NOTICE.md)：
-MIT 的记账实现、Apache-2.0 的审查规则。**不包含 `oh-my-openagent`（SUL-1.0）的任何代码或 prompt 字面。**
+REEVE 是 MIT。见 [LICENSE](LICENSE) 与 [NOTICE.md](NOTICE.md)（两份外部材料：MIT 台账
+实现；Apache-2.0 审查规则）。不含 `oh-my-openagent`（SUL-1.0）的任何代码或提示词原文。

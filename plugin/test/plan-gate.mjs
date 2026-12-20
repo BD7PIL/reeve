@@ -14,10 +14,10 @@
 //         逐条款对齐 fixture。行驱动器与 ZCode 适配器（OpenCodeConfig/plan-gate/tests/
 //         core.test.mjs，T1.1）同构——同一个 fixture，两份实现各自复现。
 //   T2.2  stub ctx（全合成数据：临时 storeDir / 临时方案文件 / 无网、重 IO 全关）→ 走
-//         plugin.setup 的真实装配面：两个 execute.before + 两个 execute.after 钩子、
-//         review_gate 工具、task_status 读 review_rounds；verdict 解析断言（fence 容错 +
-//         双通道不一致按 reject）+ 负向（跳过 critic 直接 check → deny；exec 前偷改方案
-//         文件 → deny）。
+//         plugin.setup 的真实装配面：execute.before（§1.14：deny 判决必须 **抛出**——
+//         引擎失败通道是 promise rejection，返回错误对象会被引擎丢弃）+ execute.after
+//         采集；verdict 解析断言（fence 容错 + 双通道不一致按 reject）+ 负向（有 pending
+//         无判决 exec → deny；exec 前偷改方案文件 → deny；人工 override 经 handle 入口）。
 //
 // 运行：node plugin/test/plan-gate.mjs（assert 失败即抛、非零退出；成功路径自然退出，绝不 process.exit）
 
@@ -25,7 +25,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 import plugin from '../src/index.js'
 import * as gate from '../src/plan-gate.js'
@@ -99,7 +99,8 @@ function applyPreconditionClause(rec, clause) {
   ) {
     return
   }
-  if ((m = clause.match(/^pending\[(K\d)\] = \{hash: (H\d), ts: NOW-(\d+)min\}$/))) {
+  m = clause.match(/^pending\[(K\d)\] = \{hash: (H\d), ts: NOW-(\d+)min\}$/)
+  if (m) {
     rec.pending[toolCallOfK(m[1])] = { hash: SYM[m[2]], ts: NOW - Number(m[3]) * MIN }
     return
   }
@@ -116,19 +117,23 @@ function applyPreconditionClause(rec, clause) {
     rec.pending[C2] = { hash: H1, ts: NOW - 2 * MIN }
     return
   }
-  if ((m = clause.match(/^parseFailures = (\d+)$/))) {
+  m = clause.match(/^parseFailures = (\d+)$/)
+  if (m) {
     rec.parseFailures = Number(m[1])
     return
   }
-  if ((m = clause.match(/^rounds = (\d+)$/))) {
+  m = clause.match(/^rounds = (\d+)$/)
+  if (m) {
     rec.rounds = Number(m[1])
     return
   }
-  if ((m = clause.match(/^cap = (\d+)$/))) {
+  m = clause.match(/^cap = (\d+)$/)
+  if (m) {
     rec.cap = Number(m[1])
     return
   }
-  if ((m = clause.match(/^verdicts = \[\{hash: (H\d), round: (\d+), decision: (pass|reject), ts\}\]$/))) {
+  m = clause.match(/^verdicts = \[\{hash: (H\d), round: (\d+), decision: (pass|reject), ts\}\]$/)
+  if (m) {
     rec.verdicts = [{ hash: SYM[m[1]], round: Number(m[2]), decision: m[3], ts: NOW - MIN }]
     return
   }
@@ -177,7 +182,7 @@ const fenceJsonBlock = (d) =>
   '```json\n' +
   JSON.stringify({ decision: d, planPath: ARTIFACT_PATH_IN_STORE, round: 1, findings: ['sample finding'] }, null, 2) +
   '\n```'
-const fenceRawBlock = (s) => '```json\n' + s + '\n```'
+const fenceRawBlock = (s) => `\`\`\`json\n${s}\n\`\`\``
 const proseVerdict = (d) => `Reviewer concludes: ${d}.`
 const proseUnresolvable = () => 'Reviewer output was not machine readable.'
 
@@ -215,22 +220,26 @@ function assertEffectClause(row, clause, rec, beforeRec) {
     assert.equal(rec.planPath, ARTIFACT_PATH_IN_STORE, `[${id}] planPath`)
     return
   }
-  if ((m = clause.match(/^pending\[(K\d)\] = \{hash: (H\d), ts: NOW\}$/))) {
+  m = clause.match(/^pending\[(K\d)\] = \{hash: (H\d), ts: NOW\}$/)
+  if (m) {
     assert.deepEqual(rec.pending[toolCallOfK(m[1])], { hash: SYM[m[2]], ts: NOW }, `[${id}] ${clause}`)
     return
   }
-  if ((m = clause.match(/^pending\[(K\d)\] untouched$/))) {
+  m = clause.match(/^pending\[(K\d)\] untouched$/)
+  if (m) {
     const key = toolCallOfK(m[1])
     assert.deepEqual(rec.pending[key], beforeRec?.pending?.[key] ?? undefined, `[${id}] ${clause}`)
     return
   }
-  if ((m = clause.match(/^pending\[(K\d)\] kept( unchanged)?$/))) {
+  m = clause.match(/^pending\[(K\d)\] kept( unchanged)?$/)
+  if (m) {
     const key = toolCallOfK(m[1])
     assert.ok(rec.pending[key], `[${id}] ${clause} -> 条目应存在`)
     assert.deepEqual(rec.pending[key], beforeRec?.pending?.[key], `[${id}] ${clause}`)
     return
   }
-  if ((m = clause.match(/^delete pending\[(K\d)\]$/))) {
+  m = clause.match(/^delete pending\[(K\d)\]$/)
+  if (m) {
     assert.equal(rec.pending[toolCallOfK(m[1])], undefined, `[${id}] ${clause}`)
     return
   }
@@ -242,11 +251,10 @@ function assertEffectClause(row, clause, rec, beforeRec) {
     assert.equal(rec.verdicts.length, (beforeRec?.verdicts ?? []).length, `[${id}] ${clause}`)
     return
   }
-  if (
-    (m = clause.match(
-      /^verdicts \+= \{hash: (H\d), round: (\d+), decision: (pass|reject), ts: NOW(?:, reason: human-override)?\}$/,
-    ))
-  ) {
+  m = clause.match(
+    /^verdicts \+= \{hash: (H\d), round: (\d+), decision: (pass|reject), ts: NOW(?:, reason: human-override)?\}$/,
+  )
+  if (m) {
     assert.equal(rec.verdicts.length, (beforeRec?.verdicts ?? []).length + 1, `[${id}] verdicts +1`)
     const v = rec.verdicts[rec.verdicts.length - 1]
     assert.deepEqual(
@@ -262,7 +270,8 @@ function assertEffectClause(row, clause, rec, beforeRec) {
     )
     return
   }
-  if ((m = clause.match(/^rounds = (\d+)$/))) {
+  m = clause.match(/^rounds = (\d+)$/)
+  if (m) {
     assert.equal(rec.rounds, Number(m[1]), `[${id}] rounds`)
     return
   }
@@ -270,7 +279,8 @@ function assertEffectClause(row, clause, rec, beforeRec) {
     assert.equal(rec.rounds, beforeRec?.rounds ?? 0, `[${id}] rounds unchanged`)
     return
   }
-  if ((m = clause.match(/^parseFailures = (\d+)$/))) {
+  m = clause.match(/^parseFailures = (\d+)$/)
+  if (m) {
     assert.equal(rec.parseFailures, Number(m[1]), `[${id}] parseFailures`)
     return
   }
@@ -427,7 +437,7 @@ function runMatrixRow(row) {
     ['exec 类工具名', /\b(?:shell|execute|subagent|hook|hooks|task|agent)\b/],
   ]
   for (const [label, re] of BANNED_HOST_WORDS) {
-    const hits = rawMatrix.match(new RegExp(re.source, re.flags + 'g')) ?? []
+    const hits = rawMatrix.match(new RegExp(re.source, `${re.flags}g`)) ?? []
     assert.deepEqual(hits, [], `fixture 不得出现${label}（词表守门）：${hits.join(' | ')}`)
   }
   ok(`globals 同源（cap=${DEFAULT_CAP}、ttl=${matrix.globals.pendingTtlMinutes}min）+ ${matrix.rows.length} 行行键全合法 + 词表守门 0 命中`)
@@ -439,7 +449,8 @@ function runMatrixRow(row) {
 {
   const rowsByTransition = {}
   for (const row of matrix.rows) {
-    ;(rowsByTransition[row.transition] ??= []).push(row)
+    if (rowsByTransition[row.transition] === undefined) rowsByTransition[row.transition] = []
+    rowsByTransition[row.transition].push(row)
   }
   let rowCount = 0
   for (const [transition, rows] of Object.entries(rowsByTransition)) {
@@ -506,85 +517,47 @@ function runMatrixRow(row) {
 // 第 4 节起：T2.2 stub ctx 夹具（全合成数据，走 plugin.setup 的真实装配面）
 // ═════════════════════════════════════════════════════════════════════════════
 
-/** stub ctx（entry.mjs 捕获式 fake 的 plan-gate 变体）：全合成，重 IO 全关，storeDir 进临时目录。 */
-function makeCtx({ storageSeed = new Map(), options: optionOverrides = {} } = {}) {
-  const captured = { tools: [], toolHooks: [], sessionHooks: [] }
-  const storage = {
-    async get(key) {
-      return storageSeed.get(key) ?? null
-    },
-    async set(key, value) {
-      storageSeed.set(key, value)
-    },
-    async scan({ prefix }) {
-      const entries = [...storageSeed.entries()]
-        .filter(([k]) => k.startsWith(prefix))
-        .map(([key, value]) => ({ key, value }))
-      return { entries }
-    },
-  }
-  const editor = () => ({
-    add: (tool) => captured.tools.push(tool),
-    get: () => undefined,
-    update: (id, fn) => {
-      const a = {}
-      fn(a)
-      return a
-    },
-    models: new Map(),
-    agent: (id) => ({ id, hidden: false }),
-  })
+/** stub ctx（0.5.0 装配面只有 agent/skill transform + session.context 钩子 + tool hook 两个挂点）。 */
+function makeCtx({ options: optionOverrides = {} } = {}) {
+  const captured = { toolHooks: [], sessionHooks: [], agentUpdates: [], skillsAdded: [] }
   const ctx = {
-    options: {
-      gate: false,
-      ownEndpoint: false,
-      snapshotPath: false,
-      stats: { intervalMs: 0 },
-      ...optionOverrides,
+    options: { ...optionOverrides },
+    tool: { hook: async (name, handler) => { captured.toolHooks.push([name, handler]) } },
+    session: { hook: async (name, handler) => { captured.sessionHooks.push([name, handler]) } },
+    agent: {
+      transform: async (fn) => {
+        fn({ get: () => undefined, update: (id, f) => { const a = {}; f(a); captured.agentUpdates.push(id) } })
+      },
     },
-    storage,
-    location: { directory: null },
-    tool: {
-      transform: async (fn) => fn(editor()),
-      hook: async (name, handler) => captured.toolHooks.push([name, handler]),
-    },
-    session: { hook: async (name, handler) => captured.sessionHooks.push([name, handler]), interrupt: async () => {} },
-    event: {
-      subscribe: () => (async function* () {})(),
-    },
-    provider: { transform: async (fn) => fn(editor()) },
-    agent: { transform: async (fn) => fn({ get: () => undefined, update: () => {} }), list: async () => ({ data: [] }) },
-    skill: { transform: async (fn) => fn({ get: () => undefined, add: () => {} }) },
+    skill: { transform: async (fn) => { fn({ get: () => undefined, add: (s) => captured.skillsAdded.push(s.id) }) } },
   }
-  return { ctx, captured, storageSeed }
+  return { ctx, captured }
 }
 
-/** 引擎行为合成：一次事件喂给全部已注册钩子（引擎对每个钩子都会调），返回各钩子的返回值。 */
+/**
+ * 引擎行为合成：事件喂给全部 execute.before 钩子。§1.14：装配层把 deny 的返回错误对象
+ * 转为 **throw**（引擎 promise-rejection 失败通道）——钩子抛错按错误收集进结果。
+ */
 const fireBefore = async (captured, event) => {
   const results = []
   for (const [, h] of captured.toolHooks.filter(([n]) => n === 'execute.before')) {
-    results.push(await h(event))
+    try { results.push(await h(event)) } catch (error) { results.push(error) }
   }
   return results
 }
 const fireAfter = async (captured, event) => {
-  const results = []
-  for (const [, h] of captured.toolHooks.filter(([n]) => n === 'execute.after')) {
-    results.push(await h(event))
-  }
-  return results
+  for (const [, h] of captured.toolHooks.filter(([n]) => n === 'execute.after')) await h(event)
 }
-/** 未被拦截 = 所有钩子都返回 undefined。 */
+/** 未被拦截 = 所有钩子都返回 undefined（无 Error 混入）。 */
 const assertUnblocked = (results, label) => assert.deepEqual(results.filter((r) => r !== undefined), [], label)
-const toolByName = (captured, name) => {
-  const tool = captured.tools.find((t) => t.name === name)
-  assert.ok(tool, `${name} 工具必须已注册`)
-  return tool
-}
+const blockOf = (results) => results.find((r) => r instanceof Error) ?? null
 const storeFile = (storeDir, sessionId) => join(storeDir, `${gate.storeStem(sessionId)}.json`)
 const readStoreRaw = (storeDir, sessionId) => JSON.parse(readFileSync(storeFile(storeDir, sessionId), 'utf8'))
+/** 一个直连 handle（override / checkSession / 负分支直调 before 用；装配层 wrapper 的 throw 语义只属 index.js）。 */
+const makeHandle = (storeDir, planPath, ledger = null) =>
+  gate.createPlanGate({ options: { enabled: true, storeDir, planPath }, ledger, logger: { debug: () => {} }, directory: dirname(storeDir) })
 
-// ---- 4a. 装配面 + happy 回路：register → 派发 critic → 判决 pass → check allow；review_rounds 进台账 ----
+// ---- 4a. 装配面 + happy 回路：派发 critic → §1.14 deny 必抛 → pass 判决 → shell 放行 ----
 {
   const home = mkdtempSync(join(tmpdir(), 'reeve-plan-gate-'))
   const storeDir = join(home, 'store')
@@ -592,299 +565,177 @@ const readStoreRaw = (storeDir, sessionId) => JSON.parse(readFileSync(storeFile(
   mkdirSync(storeDir, { recursive: true })
   writeFileSync(planPath, ARTIFACT_V1)
   const { ctx, captured } = makeCtx({ options: { planGate: { enabled: true, storeDir, planPath } } })
-  let dispose = null
   try {
-    dispose = await plugin.setup(ctx)
+    const summary = await plugin.setup(ctx)
 
-    // 装配面：enabled 时 plan-gate 钩子成对出现 + review_gate 注册进 reeve 命名空间
-    assert.equal(captured.toolHooks.filter(([n]) => n === 'execute.before').length, 2, 'execute.before ×2')
-    assert.equal(captured.toolHooks.filter(([n]) => n === 'execute.after').length, 2, 'execute.after ×2')
-    const reviewGate = toolByName(captured, 'review_gate')
-    assert.deepEqual(reviewGate.input.properties.op.enum, ['register', 'check'], '只有 register/check 两操作')
-    assert.equal(reviewGate.options.namespace, 'reeve')
-    assert.equal(reviewGate.options.codemode, false, 'codemode:false 才暴露给模型')
-    assert.equal(JSON.stringify(reviewGate).includes('submit'), false, '无 submit 操作')
+    // 装配面：恰一对 execute.before/after 钩子 + session.context；setup 返回注册面
+    assert.deepEqual(captured.toolHooks.map(([n]) => n).sort(), ['execute.after', 'execute.before'], 'execute.before/after 各恰一个')
+    assert.deepEqual(captured.sessionHooks.map(([n]) => n), ['context'], 'session.context 挂上（名册）')
+    assert.equal(summary.planGate, true, 'setup 返回 planGate:true')
+    assert.deepEqual(summary.skills, ['review'], 'setup 返回注册的 skill')
+    assert.ok(summary.agents.includes('foreman') && summary.agents.includes('critic'), 'setup 返回注册的 agent')
 
-    // happy 回路（引擎行为合成：事件喂全部钩子）
-    const reg = JSON.parse((await reviewGate.execute({ op: 'register', planPath }, { sessionID: S })).output)
-    assert.equal(reg.ok, true, 'register 成功')
-    assert.equal(reg.hash, H1, 'register 绑盘上现字节')
-
-    await fireBefore(captured, { tool: 'subagent', sessionID: S, id: C1, input: { agent: 'critic' } })
+    // 派发 critic（入域唯一路径）：pending 绑派发时点字节（D1），store.planPath 钉 artifact
+    assertUnblocked(await fireBefore(captured, { tool: 'subagent', sessionID: S, id: C1, input: { agent: 'critic' } }), '派发不拦')
     const stored1 = readStoreRaw(storeDir, S)
-    assert.deepEqual(stored1.pending[C1], { hash: H1, ts: stored1.pending[C1].ts }, 'pending 绑派发时点字节（哈希）')
-    assert.equal(stored1.planPath, planPath)
+    assert.equal(stored1.planPath, planPath, '入域即钉 store.planPath')
+    assert.equal(stored1.pending[C1].hash, H1, 'pending 绑派发时点字节（哈希）')
+    assert.deepEqual([stored1.rounds, stored1.parseFailures], [0, 0])
 
+    // §1.14：有 pending、无判决 → shell 必须 **throw**（引擎失败通道 = promise rejection；
+    // 装配层若只返回错误对象会被引擎 `.then(() => {})` 丢掉，deny 静默失效）
+    const denyThrow = await fireBefore(captured, { tool: 'shell', sessionID: S, id: 'x1', input: { command: 'ls' } })
+    const denyError = blockOf(denyThrow)
+    assert.ok(denyError instanceof Error, 'deny 经装配层必须 throw')
+    assert.equal(denyError.planGate?.decision, 'deny', 'error.planGate.decision = deny')
+    assert.ok(denyError.message.includes('PLAN-GATE DENY'), `文案带方向: ${denyError.message}`)
+    assert.ok(denyError.message.includes(rowById('gate-check#4').expected.reason), '拦截文案带矩阵 gate-check#4 原文')
+
+    // verdict pass 落 store（execute.after 采集，双通道一致）→ shell 放行
     await fireAfter(captured, {
-      tool: 'subagent',
-      sessionID: S,
-      id: C1,
-      input: { agent: 'critic' },
-      status: 'success',
+      tool: 'subagent', sessionID: S, id: C1, input: { agent: 'critic' }, status: 'success',
       result: { output: `${proseVerdict('pass')}\n\n${fenceJsonBlock('pass')}` },
     })
     const stored2 = readStoreRaw(storeDir, S)
     assert.equal(stored2.verdicts.length, 1, '判决落 store')
     assert.equal(stored2.verdicts[0].hash, H1, '判决绑派发时点哈希（D1）')
-    assert.deepEqual([stored2.rounds, stored2.parseFailures, Object.keys(stored2.pending).length], [1, 0, 0])
+    assert.deepEqual([stored2.rounds, stored2.parseFailures, Object.keys(stored2.pending).length], [1, 0, 0], 'rounds=1、清零、pending 消费')
+    assertUnblocked(await fireBefore(captured, { tool: 'shell', sessionID: S, id: 'x2', input: { command: 'ls' } }), 'gate 开着：shell 放行')
 
-    const chk = JSON.parse((await reviewGate.execute({ op: 'check' }, { sessionID: S })).output)
-    assert.equal(chk.decision, rowById('gate-check#10').expected.decision, '收敛放行（gate-check#10）')
-    assert.equal(chk.reason, rowById('gate-check#10').expected.reason)
-    const blockedNothing = await fireBefore(captured, { tool: 'shell', sessionID: S, id: 'x1', input: { command: 'ls' } })
-    assertUnblocked(blockedNothing, 'gate 开着：shell 放行（钩子都不拦）')
+    // 只读询问面：checkSession 与门禁判定一致（收敛放行 = gate-check#10）；matcher 外不拦
+    const chk = makeHandle(storeDir, planPath).checkSession(S)
+    assert.deepEqual(
+      [chk.decision, chk.reason, chk.applied],
+      [rowById('gate-check#10').expected.decision, rowById('gate-check#10').expected.reason, true],
+      'checkSession 收敛放行（#10）',
+    )
+    assertUnblocked(await fireBefore(captured, { tool: 'read', sessionID: S, id: 'x3', input: {} }), 'matcher 外（read）不拦')
 
-    // review_rounds 记进台账（task_status 读回）
-    const status = toolByName(captured, 'task_status')
-    const tasks = JSON.parse((await status.execute({ includeTerminal: true })).output).tasks
-    const row = tasks.find((t) => t.taskID === C1)
-    assert.ok(row, 'critic 调用进台账')
-    assert.equal(row.review.decision, 'record', 'review_rounds：decision=record')
-    assert.equal(row.review.round, 1, 'review_rounds：round=1')
-    assert.equal(row.review.hash, H1, 'review_rounds：绑哈希')
-    assert.equal(row.review.verdictDecision, 'pass')
-    assert.equal(row.review.planPath, planPath)
-
-    dispose()
-    ok('装配面 + happy 回路：register → 派发 → pass → check#10 放行；review_rounds 进台账')
+    ok('装配面 + happy 回路：派发 → deny 必抛（§1.14，gate-check#4 原文）→ pass 判决 → shell 放行；read 不拦')
   } finally {
-    dispose?.()
     rmSync(home, { recursive: true, force: true })
   }
 }
 
-// ---- 4b. 负向①：跳过 critic 直接 check → deny（期望 = fixture gate-check#4 原文）----
+// ---- 4b. dormant 与域控制：不启用零钩子；域外不记录不拦；子会话/非 critic 不采集 ----
 {
+  // dormant：options.planGate 缺席 → 一个 tool hook 都不挂，注册照常
+  const dormant = makeCtx({ options: {} })
+  const dormantSummary = await plugin.setup(dormant.ctx)
+  assert.deepEqual(dormant.captured.toolHooks, [], 'dormant：不挂任何 tool hook')
+  assert.deepEqual(dormant.captured.sessionHooks.map(([n]) => n), ['context'], 'dormant：名册钩子照挂')
+  assert.equal(dormantSummary.planGate, false, 'dormant：返回 planGate:false')
+  ok('dormant：options.planGate 缺席 → 零钩子、planGate:false')
+
   const home = mkdtempSync(join(tmpdir(), 'reeve-plan-gate-'))
   const storeDir = join(home, 'store')
   const planPath = join(home, 'plan.md')
   mkdirSync(storeDir, { recursive: true })
   writeFileSync(planPath, ARTIFACT_V1)
   const { ctx, captured } = makeCtx({ options: { planGate: { enabled: true, storeDir, planPath } } })
-  let dispose = null
   try {
-    dispose = await plugin.setup(ctx)
-    const reviewGate = toolByName(captured, 'review_gate')
-
-    // 登记了方案但从不派发 critic、也不落任何判决
-    const reg = JSON.parse((await reviewGate.execute({ op: 'register', planPath }, { sessionID: S })).output)
-    assert.equal(reg.ok, true)
-
-    const chk = JSON.parse((await reviewGate.execute({ op: 'check' }, { sessionID: S })).output)
-    assert.equal(chk.decision, rowById('gate-check#4').expected.decision, '跳过 critic → deny（gate-check#4）')
-    assert.equal(chk.reason, rowById('gate-check#4').expected.reason)
-
-    // 同一局面下的 exec 调用同样被拦，文案带矩阵原文
-    const results = []
-    for (const [, h] of captured.toolHooks.filter(([n]) => n === 'execute.before')) {
-      results.push(await h({ tool: 'shell', sessionID: S, id: 'x1', input: { command: 'ls' } }))
-    }
-    const blockError = results.find((r) => r !== undefined)
-    assert.ok(blockError instanceof Error, 'shell 被 execute.before 拦下')
-    assert.ok(blockError.message.includes('PLAN-GATE DENY'), `拦截文案带方向: ${blockError.message}`)
-    assert.ok(blockError.message.includes(rowById('gate-check#4').expected.reason), '拦截文案带矩阵 gate-check#4 原文')
-
-    // matcher 之外的工具不拦
-    const passthrough = await fireBefore(captured, { tool: 'read', sessionID: S, id: 'x2', input: {} })
-    assertUnblocked(passthrough, 'matcher 外（read）不拦')
-
-    // review_gate 无 submit：未知 op 报错（agent 不得自报判决）
-    const submit = JSON.parse((await reviewGate.execute({ op: 'submit', decision: 'pass' }, { sessionID: S })).output)
-    assert.equal(submit.ok, false, 'submit 不存在')
-
-    dispose()
-    ok('负向①：跳过 critic 直接 check/exec → deny（gate-check#4 原文）；submit 不存在')
-  } finally {
-    dispose?.()
-    rmSync(home, { recursive: true, force: true })
-  }
-}
-
-// ---- 4c. 负向②：exec 前偷改方案文件 → deny（TOCTOU，期望 = fixture gate-check#5 原文）；改回 → 放行 ----
-{
-  const home = mkdtempSync(join(tmpdir(), 'reeve-plan-gate-'))
-  const storeDir = join(home, 'store')
-  const planPath = join(home, 'plan.md')
-  mkdirSync(storeDir, { recursive: true })
-  writeFileSync(planPath, ARTIFACT_V1)
-  const { ctx, captured } = makeCtx({ options: { planGate: { enabled: true, storeDir, planPath } } })
-  let dispose = null
-  try {
-    dispose = await plugin.setup(ctx)
-    const reviewGate = toolByName(captured, 'review_gate')
-
-    assert.equal(JSON.parse((await reviewGate.execute({ op: 'register', planPath }, { sessionID: S })).output).ok, true)
-    await fireBefore(captured, { tool: 'subagent', sessionID: S, id: C1, input: { agent: 'critic' } })
-    await fireAfter(captured, {
-      tool: 'subagent',
-      sessionID: S,
-      id: C1,
-      input: { agent: 'critic' },
-      status: 'success',
-      result: { output: `${proseVerdict('pass')}\n\n${fenceJsonBlock('pass')}` },
-    })
-
-    // TOCTOU：判决落定之后、exec 触发之前，偷改盘上字节
-    writeFileSync(planPath, ARTIFACT_V2)
-    const err = await fireBefore(captured, { tool: 'shell', sessionID: S, id: 'x1', input: { command: 'ls' } })
-    const blockError = err.find((r) => r !== undefined)
-    assert.ok(blockError instanceof Error, '偷改后的 shell 被拦（哈希比对 fail-closed）')
-    assert.ok(blockError.message.includes(rowById('gate-check#5').expected.reason), '拦截文案带矩阵 gate-check#5 原文')
-
-    // 改回原字节 → 哈希重新对上 → 放行（收敛句仍成立）
-    writeFileSync(planPath, ARTIFACT_V1)
-    const restored = await fireBefore(captured, { tool: 'shell', sessionID: S, id: 'x2', input: { command: 'ls' } })
-    assertUnblocked(restored, '字节恢复 → 放行')
-    const chk = JSON.parse((await reviewGate.execute({ op: 'check' }, { sessionID: S })).output)
-    assert.equal(chk.decision, rowById('gate-check#10').expected.decision)
-    assert.equal(chk.reason, rowById('gate-check#10').expected.reason)
-
-    dispose()
-    ok('负向②：exec 前偷改方案文件 → deny（gate-check#5 原文，TOCTOU）；字节恢复 → 放行')
-  } finally {
-    dispose?.()
-    rmSync(home, { recursive: true, force: true })
-  }
-}
-
-// ---- 4d. 采集面：双通道不一致按 reject；单通道可解析 = 解析失败（D3：rounds+1、pending 保留、重派恰一次）----
-{
-  const home = mkdtempSync(join(tmpdir(), 'reeve-plan-gate-'))
-  const storeDir = join(home, 'store')
-  const planPath = join(home, 'plan.md')
-  mkdirSync(storeDir, { recursive: true })
-  writeFileSync(planPath, ARTIFACT_V1)
-  const { ctx, captured, storageSeed } = makeCtx({ options: { planGate: { enabled: true, storeDir, planPath } } })
-  let dispose = null
-  try {
-    dispose = await plugin.setup(ctx)
-    const reviewGate = toolByName(captured, 'review_gate')
-    const status = toolByName(captured, 'task_status')
-
-    assert.equal(JSON.parse((await reviewGate.execute({ op: 'register', planPath }, { sessionID: S })).output).ok, true)
-
-    // 双通道不一致（JSON pass / 散文 reject）→ 落 reject（verdict-observed#3 原文进台账）
-    await fireBefore(captured, { tool: 'subagent', sessionID: S, id: C1, input: { agent: 'critic' } })
-    await fireAfter(captured, {
-      tool: 'subagent',
-      sessionID: S,
-      id: C1,
-      input: { agent: 'critic' },
-      status: 'success',
-      result: { output: `${proseVerdict('reject')}\n\n${fenceJsonBlock('pass')}` },
-    })
-    let stored = readStoreRaw(storeDir, S)
-    assert.equal(stored.verdicts[0].decision, 'reject', '双通道不一致 → reject')
-    assert.deepEqual([stored.rounds, stored.parseFailures, Object.keys(stored.pending).length], [1, 0, 0], 'rounds=1、清零、pending 消费')
-    const ledgerRow1 = JSON.parse((await status.execute({ includeTerminal: true })).output).tasks.find((t) => t.taskID === C1)
-    assert.equal(ledgerRow1.review.reason, rowById('verdict-observed#3').expected.reason, '台账带矩阵 verdict-observed#3 原文')
-
-    // 单通道可解析（只有 JSON 块）= 解析失败 → 不落判决、rounds+1、pending 保留（#5）
-    await fireBefore(captured, { tool: 'subagent', sessionID: S, id: 'call-3', input: { agent: 'critic' } })
-    await fireAfter(captured, {
-      tool: 'subagent',
-      sessionID: S,
-      id: 'call-3',
-      input: { agent: 'critic' },
-      status: 'success',
-      result: { output: fenceJsonBlock('pass') },
-    })
-    stored = readStoreRaw(storeDir, S)
-    assert.equal(stored.verdicts.length, 1, '不落新判决')
-    assert.deepEqual([stored.rounds, stored.parseFailures], [2, 1], 'rounds+1、parseFailures=1')
-    assert.ok(stored.pending['call-3'], 'pending 保留（重派恰一次）')
-    const ledgerRow2 = JSON.parse((await status.execute({ includeTerminal: true })).output).tasks.find((t) => t.taskID === 'call-3')
-    assert.equal(ledgerRow2.review.decision, 'no-verdict')
-    assert.equal(ledgerRow2.review.reason, rowById('verdict-observed#5').expected.reason, '台账带矩阵 verdict-observed#5 原文')
-
-    // 连续第二次解析失败 → escalate（gate-check#2 原文经 check 读出）
-    await fireBefore(captured, { tool: 'subagent', sessionID: S, id: C2, input: { agent: 'critic' } })
-    await fireAfter(captured, {
-      tool: 'subagent',
-      sessionID: S,
-      id: C2,
-      input: { agent: 'critic' },
-      status: 'success',
-      result: { output: proseUnresolvable() },
-    })
-    stored = readStoreRaw(storeDir, S)
-    assert.deepEqual([stored.rounds, stored.parseFailures], [3, 2])
-    const chk = JSON.parse((await reviewGate.execute({ op: 'check' }, { sessionID: S })).output)
-    assert.equal(chk.decision, rowById('gate-check#2').expected.decision, '连续两次解析失败 → escalate')
-    assert.equal(chk.reason, rowById('gate-check#2').expected.reason)
-    const err = await fireBefore(captured, { tool: 'shell', sessionID: S, id: 'x3', input: { command: 'ls' } })
-    const blockError = err.find((r) => r !== undefined)
-    assert.ok(blockError instanceof Error && blockError.message.includes('PLAN-GATE ESCALATE'), 'escalate 同样拦 exec')
-    assert.ok(storageSeed.size > 0, '台账确实写进 storage')
-
-    dispose()
-    ok('采集面：不一致按 reject / 单通道=解析失败（rounds+1、pending 保留）/ 连续两次 → escalate 拦 exec')
-  } finally {
-    dispose?.()
-    rmSync(home, { recursive: true, force: true })
-  }
-}
-
-// ---- 4e. 域控制（stub ctx 上复现 gate-check#0 与适配器 dormant 边界）----
-{
-  const home = mkdtempSync(join(tmpdir(), 'reeve-plan-gate-'))
-  const storeDir = join(home, 'store')
-  const planPath = join(home, 'plan.md')
-  mkdirSync(storeDir, { recursive: true })
-  writeFileSync(planPath, ARTIFACT_V1)
-  const { ctx, captured } = makeCtx({ options: { planGate: { enabled: true, storeDir, planPath } } })
-  let dispose = null
-  try {
-    dispose = await plugin.setup(ctx)
+    await plugin.setup(ctx)
     const CHILD = 'ses_child_1'
 
-    // 子会话登记：经由台账正常建账（executor 前台委派 → childSessionID 进账）
-    await fireBefore(captured, { tool: 'subagent', sessionID: S, id: 'call-exec', input: { agent: 'executor' } })
-    await fireAfter(captured, {
-      tool: 'subagent',
-      sessionID: S,
-      id: 'call-exec',
-      input: { agent: 'executor' },
-      status: 'success',
-      result: { output: { sessionID: CHILD } },
-    })
-
-    // dormant：从未 register/派发评审的根会话 → exec 不拦（域外，无 store 询问）
-    const dormant = await fireBefore(captured, { tool: 'shell', sessionID: 'ses_从不入域', id: 'y1', input: {} })
-    assertUnblocked(dormant, '域外根会话不拦')
+    // 域外根会话（从未入域，无 store）：exec 不拦、不落 store 文件
+    assertUnblocked(await fireBefore(captured, { tool: 'shell', sessionID: 'ses_从不入域', id: 'y1', input: {} }), '域外根会话不拦')
     assert.throws(() => readFileSync(storeFile(storeDir, 'ses_从不入域'), 'utf8'), '域外不落 store 文件')
 
-    // gate-check#0：子会话 exec 放行——即便其名下 store 撕裂也不得被询问
-    mkdirSync(storeDir, { recursive: true })
+    // 0.5.0 无台账：所有会话按根会话判别（index.js 装配裁决）→ store 存在 = 入域。
+    // 会话名下有撕裂 store：gate-check fail-closed deny（torn = 无可用记录）；#0 的非根
+    // 放行只剩核心形态（decideIfApplicable，矩阵逐行已钉），装配面不再有"子会话豁免"。
     writeFileSync(storeFile(storeDir, CHILD), TORN_RAW)
     const childExec = await fireBefore(captured, { tool: 'shell', sessionID: CHILD, id: 'y2', input: {} })
-    assertUnblocked(childExec, '子会话 exec 放行（#0）')
+    const childError = blockOf(childExec)
+    assert.ok(childError instanceof Error && childError.planGate?.decision === 'deny', '撕裂 store 的会话 exec 被拦（fail-closed）')
+    assert.ok(childError.message.includes(rowById('gate-check#1').expected.reason), '拦截文案带矩阵 gate-check#1 原文')
 
-    // 非根上下文的 critic 派发不记 pending（D2：sessionId 恒为根会话）——撕裂文件原样保留
+    // 撕裂 store 上的 critic 派发：不记 pending、不重建、原样保留
     await fireBefore(captured, { tool: 'subagent', sessionID: CHILD, id: C1, input: { agent: 'critic' } })
-    assert.equal(readFileSync(storeFile(storeDir, CHILD), 'utf8'), TORN_RAW, '子会话派发不触碰其 store')
+    assert.equal(readFileSync(storeFile(storeDir, CHILD), 'utf8'), TORN_RAW, '撕裂 store 上派发不触碰')
 
-    // 非 critic 的 subagent 派发不采集（reviewers 默认 ['critic']）：不记 pending、不落判决
+    // 非 critic 的派发/观测不采集（reviewers 默认 ['critic']）
     await fireBefore(captured, { tool: 'subagent', sessionID: S, id: 'call-scout', input: { agent: 'scout' } })
     await fireAfter(captured, {
-      tool: 'subagent',
-      sessionID: S,
-      id: 'call-scout',
-      input: { agent: 'scout' },
-      status: 'success',
+      tool: 'subagent', sessionID: S, id: 'call-scout', input: { agent: 'scout' }, status: 'success',
       result: { output: `${proseVerdict('pass')}\n\n${fenceJsonBlock('pass')}` },
     })
     assert.throws(() => readFileSync(storeFile(storeDir, S), 'utf8'), '非 critic 派发/观测不建 store（S 未入域）')
 
-    dispose()
-    ok('域控制：dormant 不记录不拦 / 子会话 exec 放行（撕裂 store 也不问）/ 非根派发与非 critic 均不采集')
+    ok('域控制：无 store 会话不拦不记 / 撕裂 store fail-closed 拦（0.5.0 全会话按根判别）/ 撕裂上派发不触碰 / 非 critic 不采集')
   } finally {
-    dispose?.()
     rmSync(home, { recursive: true, force: true })
   }
 }
 
-// ---- 4f. 人工 override（stub ctx 上的适配器入口；torn store 唯一合法重建者）----
+// ---- 4c. 负向② + D3：exec 前偷改方案文件 → deny（TOCTOU，#5）；解析失败恰一次重派（#3）→ 连续两次 escalate（#2）----
+{
+  const home = mkdtempSync(join(tmpdir(), 'reeve-plan-gate-'))
+  const storeDir = join(home, 'store')
+  const planPath = join(home, 'plan.md')
+  mkdirSync(storeDir, { recursive: true })
+  writeFileSync(planPath, ARTIFACT_V1)
+  const { ctx, captured } = makeCtx({ options: { planGate: { enabled: true, storeDir, planPath } } })
+  try {
+    await plugin.setup(ctx)
+
+    // 入域 + pass 判决 → 放行
+    await fireBefore(captured, { tool: 'subagent', sessionID: S, id: C1, input: { agent: 'critic' } })
+    await fireAfter(captured, {
+      tool: 'subagent', sessionID: S, id: C1, input: { agent: 'critic' }, status: 'success',
+      result: { output: `${proseVerdict('pass')}\n\n${fenceJsonBlock('pass')}` },
+    })
+    assertUnblocked(await fireBefore(captured, { tool: 'shell', sessionID: S, id: 'x1', input: { command: 'ls' } }), '判决 pass 且哈希相符 → 放行')
+
+    // TOCTOU：判决落定之后、exec 触发之前，偷改盘上字节
+    writeFileSync(planPath, ARTIFACT_V2)
+    const changed = await fireBefore(captured, { tool: 'shell', sessionID: S, id: 'x2', input: { command: 'ls' } })
+    const changedError = blockOf(changed)
+    assert.ok(changedError instanceof Error, '偷改后的 shell 被拦（哈希比对 fail-closed）')
+    assert.equal(changedError.planGate?.decision, 'deny')
+    assert.ok(changedError.message.includes(rowById('gate-check#5').expected.reason), '拦截文案带矩阵 gate-check#5 原文')
+
+    // 改回原字节 → 哈希重新对上 → 放行（收敛句仍成立）
+    writeFileSync(planPath, ARTIFACT_V1)
+    assertUnblocked(await fireBefore(captured, { tool: 'shell', sessionID: S, id: 'x3', input: { command: 'ls' } }), '字节恢复 → 放行')
+
+    // D3 之一：单通道可解析（只有 JSON 块）= 解析失败 → 不落判决、rounds+1、pending 保留（verdict-observed#5）
+    await fireBefore(captured, { tool: 'subagent', sessionID: S, id: 'call-3', input: { agent: 'critic' } })
+    await fireAfter(captured, {
+      tool: 'subagent', sessionID: S, id: 'call-3', input: { agent: 'critic' }, status: 'success',
+      result: { output: fenceJsonBlock('pass') },
+    })
+    let stored = readStoreRaw(storeDir, S)
+    assert.equal(stored.verdicts.length, 1, '不落新判决')
+    assert.deepEqual([stored.rounds, stored.parseFailures], [2, 1], 'rounds+1、parseFailures=1')
+    assert.ok(stored.pending['call-3'], 'pending 保留（重派恰一次）')
+    const denyOnce = await fireBefore(captured, { tool: 'shell', sessionID: S, id: 'x4', input: {} })
+    const denyOnceError = blockOf(denyOnce)
+    assert.ok(denyOnceError instanceof Error && denyOnceError.planGate?.decision === 'deny', '解析失败一次 → deny')
+    assert.ok(denyOnceError.message.includes(rowById('gate-check#3').expected.reason), '拦截文案带矩阵 gate-check#3 原文')
+
+    // D3 之二：连续第二次解析失败 → escalate（gate-check#2），同样拦 exec
+    await fireBefore(captured, { tool: 'subagent', sessionID: S, id: C2, input: { agent: 'critic' } })
+    await fireAfter(captured, {
+      tool: 'subagent', sessionID: S, id: C2, input: { agent: 'critic' }, status: 'success',
+      result: { output: proseUnresolvable() },
+    })
+    stored = readStoreRaw(storeDir, S)
+    assert.deepEqual([stored.rounds, stored.parseFailures], [3, 2], '连续两次解析失败计数')
+    const escalate = await fireBefore(captured, { tool: 'shell', sessionID: S, id: 'x5', input: {} })
+    const escalateError = blockOf(escalate)
+    assert.ok(escalateError instanceof Error, 'escalate 同样拦 exec')
+    assert.equal(escalateError.planGate?.decision, 'escalate', 'error.planGate.decision = escalate')
+    assert.ok(escalateError.message.includes('PLAN-GATE ESCALATE'), '文案带 escalate 方向')
+    assert.ok(escalateError.message.includes(rowById('gate-check#2').expected.reason), '拦截文案带矩阵 gate-check#2 原文')
+
+    ok('负向② + D3：偷改方案 → deny（#5 原文，TOCTOU）/ 字节恢复放行 / 解析失败一次 → deny（#3）/ 连续两次 → escalate（#2）')
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+}
+
+// ---- 4d. 人工 override（handle 入口；torn store 唯一合法重建者）----
 {
   const home = mkdtempSync(join(tmpdir(), 'reeve-plan-gate-'))
   const storeDir = join(home, 'store')
@@ -892,56 +743,46 @@ const readStoreRaw = (storeDir, sessionId) => JSON.parse(readFileSync(storeFile(
   mkdirSync(storeDir, { recursive: true })
   writeFileSync(planPath, ARTIFACT_V2) // 盘上现值 = V2（对应 precondition 的 H2）
   const { ctx, captured } = makeCtx({ options: { planGate: { enabled: true, storeDir, planPath } } })
-  let dispose = null
   try {
-    dispose = await plugin.setup(ctx)
+    await plugin.setup(ctx)
 
-    // 撕裂 store：register 拒绝（自动化迁移不重建），override 重建（human-override#1）
+    // 撕裂 store：派发不重建、不触碰（自动化迁移绝不重建）
     writeFileSync(storeFile(storeDir, S), TORN_RAW)
-    const reviewGate = toolByName(captured, 'review_gate')
-    const regRefused = JSON.parse((await reviewGate.execute({ op: 'register', planPath }, { sessionID: S })).output)
-    assert.equal(regRefused.ok, false, 'torn store 上 register 拒绝（不重建）')
+    await fireBefore(captured, { tool: 'subagent', sessionID: S, id: C1, input: { agent: 'critic' } })
     assert.ok(readFileSync(storeFile(storeDir, S), 'utf8').startsWith('{"planPath":"plan.md","pending":{'), '撕裂文件原样保留')
 
-    // 人工入口：override pass → 重建 + rounds 归零 + 下一次 check 放行（#1 尾注）
-    const override = gate.createPlanGate({
-      options: { enabled: true, storeDir, planPath },
-      ledger: null,
-      logger: { debug: () => {} },
-      directory: home,
-    })
-    const ov = override.overrideSession(S, 'pass', planPath)
+    // 人工入口：override pass → 重建 + rounds 归零 + 下一查放行（human-override#1）
+    const handle = makeHandle(storeDir, planPath)
+    const ov = handle.overrideSession(S, 'pass', planPath)
     assert.equal(ov.ok, true, 'override 落地')
     const stored = readStoreRaw(storeDir, S)
     assert.equal(stored.rounds, 0, 'rounds 归零')
-    assert.deepEqual(stored.verdicts.at(-1), { hash: H2, round: 0, decision: 'pass', ts: stored.verdicts.at(-1).ts, reason: 'human-override' })
-    assert.equal(stored.planPath, planPath, 'override 重钉 artifact（reeve 侧 gate-check 以 store.planPath 为准）')
-    const chk = JSON.parse((await reviewGate.execute({ op: 'check' }, { sessionID: S })).output)
-    assert.equal(chk.decision, rowById('gate-check#10').expected.decision, 'override 后下一查放行')
-    assert.equal(chk.reason, rowById('gate-check#10').expected.reason)
+    assert.equal(stored.verdicts.at(-1).hash, H2, 'override 绑时点盘上字节')
+    assert.equal(stored.verdicts.at(-1).reason, 'human-override', '判决带人工来源标记')
+    assert.equal(stored.planPath, planPath, 'override 重钉 artifact（gate-check 以 store.planPath 为准）')
+    const chk = handle.checkSession(S)
+    assert.deepEqual([chk.decision, chk.reason], [rowById('gate-check#10').expected.decision, rowById('gate-check#10').expected.reason], 'override 后下一查放行')
 
     // override reject → 下一查走 reject 行（human-override#2 尾注）
-    const override2 = gate.createPlanGate({
-      options: { enabled: true, storeDir, planPath },
-      ledger: null,
-      logger: { debug: () => {} },
-      directory: home,
-    })
-    const ov2 = override2.overrideSession(S, 'reject', planPath)
+    const ov2 = handle.overrideSession(S, 'reject', planPath)
     assert.equal(ov2.ok, true)
-    const chk2 = JSON.parse((await reviewGate.execute({ op: 'check' }, { sessionID: S })).output)
-    assert.equal(chk2.decision, rowById('gate-check#7').expected.decision)
-    assert.equal(chk2.reason, rowById('gate-check#7').expected.reason)
+    const chk2 = handle.checkSession(S)
+    assert.deepEqual([chk2.decision, chk2.reason], [rowById('gate-check#7').expected.decision, rowById('gate-check#7').expected.reason])
 
-    dispose()
-    ok('人工 override：torn 重建 + rounds 归零 → 放行；override reject → 下一查走 reject 行；register 拒重建')
+    // override 显式路径不可读 → 拒绝且不落
+    const ovUnreadable = handle.overrideSession(S, 'pass', join(home, 'no-such-plan.md'))
+    assert.equal(ovUnreadable.ok, false, 'override 显式路径不可读 → 拒绝')
+    assert.ok(ovUnreadable.error.includes('artifact unreadable at override'))
+    const storedAfter = readStoreRaw(storeDir, S)
+    assert.equal(storedAfter.verdicts.at(-1).decision, 'reject', '拒绝的 override 不落任何记录')
+
+    ok('人工 override：torn 重建 + rounds 归零 → 放行；override reject → #7；不可读路径拒绝不落')
   } finally {
-    dispose?.()
     rmSync(home, { recursive: true, force: true })
   }
 }
 
-// ---- 4g. 工具面与适配器入口的负分支（T2.0：plan-gate.js 进 c8 分母后，补测把全局语句顶回基线）----
+// ---- 4e. handle 负分支（T2.0：plan-gate.js 进覆盖分母后，补测把全局语句顶回基线）----
 {
   const home = mkdtempSync(join(tmpdir(), 'reeve-plan-gate-'))
   const storeDir = join(home, 'store')
@@ -961,38 +802,31 @@ const readStoreRaw = (storeDir, sessionId) => JSON.parse(readFileSync(storeFile(
   assert.equal(gate.extractResultText({ unrelated: true }), '{"unrelated":true}')
   assert.equal(gate.extractResultText(42), '42')
 
-  const g = gate.createPlanGate({ options: { enabled: true, storeDir, planPath }, ledger: null, logger: { debug: () => {} }, directory: home })
+  // storeStem：防路径穿越（store 文件名主干不容 / \\ 与空 stem）
+  assert.equal(gate.storeStem('ses_ok.1-2_3'), 'ses_ok.1-2_3', '安全字符原样')
+  assert.equal(gate.storeStem('../../evil'), '.._.._evil', '路径分隔符被替换')
+  assert.equal(gate.storeStem('..\\..\\evil'), '.._.._evil', 'Windows 分隔符同防')
+  assert.equal(gate.storeStem('   '), '', '空白 stem 不可用')
+  assert.equal(gate.storeStem(null), '', '非字符串 → 空')
+
+  const g = makeHandle(storeDir, planPath)
+  // 门禁未知错误 → fail-closed 拦（§7）：台账判别炸了也必须拦（薄壳返回错误对象；转 throw 属装配层，4a 已钉）
+  const boomGate = gate.createPlanGate({
+    options: { enabled: true, storeDir },
+    ledger: { forChildSession() { throw new Error('ledger exploded') } },
+    logger: { debug: () => {} },
+    directory: home,
+  })
+  const boomBlock = await boomGate.before({ tool: 'shell', sessionID: S, id: 'z1', input: {} })
+  assert.ok(boomBlock instanceof Error && boomBlock.message.includes('fail-closed'), '未知错误朝拦截方向收敛')
+
+  // checkSession 三形态：非根 applied:false / 域外 dormant / 撕裂 deny
   const childGate = gate.createPlanGate({
     options: { enabled: true, storeDir },
     ledger: { forChildSession: (id) => (id === 'ses_child' ? { taskID: 't' } : null) },
     logger: { debug: () => {} },
     directory: home,
   })
-
-  // registerSession 负分支：非根拒绝 / 空 planPath / artifact 不可读
-  const regChild = await childGate.registerSession('ses_child', planPath)
-  assert.equal(regChild.ok, false, 'register 非根拒绝')
-  assert.ok(regChild.error.includes('root-session-only'))
-  assert.deepEqual(await g.registerSession(S, '   '), { ok: false, error: 'register requires planPath (the artifact file under review)' })
-  const regUnreadable = await g.registerSession(S, join(home, 'no-such-plan.md'))
-  assert.equal(regUnreadable.ok, false, 'register 对不可读 artifact 拒绝')
-  assert.ok(regUnreadable.error.includes('artifact unreadable at register'))
-
-  // register S 后依次覆盖 override 三条 artifact 解析臂 + check 两态
-  assert.equal(JSON.parse((await g.tool.execute({ op: 'register', planPath }, { sessionID: S })).output).ok, true)
-  const ovUnreadable = g.overrideSession(S, 'pass', join(home, 'no-such-plan.md'))
-  assert.equal(ovUnreadable.ok, false, 'override 显式路径不可读 → 拒绝且不落')
-  assert.ok(ovUnreadable.error.includes('artifact unreadable at override'))
-  const checkS1 = JSON.parse((await g.tool.execute({ op: 'check' }, { sessionID: S })).output)
-  assert.deepEqual([checkS1.decision, checkS1.reason], [rowById('gate-check#4').expected.decision, rowById('gate-check#4').expected.reason])
-  assert.deepEqual([checkS1.rounds, checkS1.parseFailures, checkS1.cap, checkS1.pending], [0, 0, 3, []], 'check 载荷带轮值/上限/pending')
-  const ovReuse = g.overrideSession(S, 'pass') // 无显式路径 → 复用 store.planPath
-  assert.equal(ovReuse.ok, true, 'override 复用 store.planPath')
-  assert.equal(ovReuse.planPath, planPath)
-  const checkS2 = JSON.parse((await g.tool.execute({ op: 'check' }, { sessionID: S })).output)
-  assert.equal(checkS2.decision, 'allow', 'override pass 后下一查放行')
-
-  // checkSession 三形态：非根 applied:false / 域外 dormant / 撕裂 deny
   const childCheck = childGate.checkSession('ses_child')
   assert.deepEqual([childCheck.decision, childCheck.applied], ['allow', false], '非根 checkSession 按 #0 放行')
   const dormant = g.checkSession('ses_never')
@@ -1001,41 +835,17 @@ const readStoreRaw = (storeDir, sessionId) => JSON.parse(readFileSync(storeFile(
   const torn = g.checkSession('ses_torn')
   assert.deepEqual([torn.decision, torn.reason], ['deny', 'gate store unreadable; treated as no verdict on file; run the review first'])
 
-  // review_gate 工具 check 的负分支：非根 / 会话 id 不可用 / fresh dormant
-  const checkChild = JSON.parse((await childGate.tool.execute({ op: 'check' }, { sessionID: 'ses_child' })).output)
-  assert.equal(checkChild.applied, false, '工具面非根 check 放行且不碰 store')
-  const checkNoSession = JSON.parse((await childGate.tool.execute({ op: 'check' }, { sessionID: '' })).output)
-  assert.equal(checkNoSession.ok, false, '会话 id 不可用 → gate 无法适用')
-  const checkFresh = JSON.parse((await g.tool.execute({ op: 'check' }, { sessionID: 'ses_fresh' })).output)
-  assert.equal(checkFresh.decision, 'allow')
-  assert.ok(checkFresh.reason.includes('dormant'), 'fresh 会话 dormant 放行')
-
-  // 门禁未知错误 → fail-closed 拦（§7）：台账判别炸了也必须拦
-  const boomGate = gate.createPlanGate({
-    options: { enabled: true, storeDir },
-    ledger: {
-      forChildSession() {
-        throw new Error('ledger exploded')
-      },
-    },
-    logger: { debug: () => {} },
-    directory: home,
-  })
-  const boomBlock = await boomGate.before({ tool: 'shell', sessionID: S, id: 'z1', input: {} })
-  assert.ok(boomBlock instanceof Error && boomBlock.message.includes('fail-closed'), '未知错误朝拦截方向收敛')
-
   // 派发缺 toolCallId：不记 pending（键不能是空串）
-  const g2 = gate.createPlanGate({ options: { enabled: true, storeDir, planPath }, ledger: null, logger: { debug: () => {} }, directory: home })
-  await g2.before({ tool: 'subagent', sessionID: 'ses_noid', id: '', input: { agent: 'critic' } })
+  await g.before({ tool: 'subagent', sessionID: 'ses_noid', id: '', input: { agent: 'critic' } })
   assert.throws(() => readFileSync(storeFile(storeDir, 'ses_noid'), 'utf8'), '缺调用 id 不落任何记录')
 
   // 派发时 store 撕裂：不记、不重建、原样保留
-  await g2.before({ tool: 'subagent', sessionID: 'ses_torn', id: 'z2', input: { agent: 'critic' } })
+  await g.before({ tool: 'subagent', sessionID: 'ses_torn', id: 'z2', input: { agent: 'critic' } })
   assert.equal(readFileSync(storeFile(storeDir, 'ses_torn'), 'utf8'), TORN_RAW, '撕裂 store 上派发不触碰')
 
   // 采集未知错误（result 钻取抛错）→ 不落任何记录、after 永不抛
   const evil = { get output() { throw new Error('result access exploded') } }
-  await g2.after({ tool: 'subagent', sessionID: 'ses_evil', id: 'call-evil', input: { agent: 'critic' }, status: 'success', result: evil })
+  await g.after({ tool: 'subagent', sessionID: 'ses_evil', id: 'call-evil', input: { agent: 'critic' }, status: 'success', result: evil })
   assert.throws(() => readFileSync(storeFile(storeDir, 'ses_evil'), 'utf8'), '采集未知错误不落记录')
 
   // review_rounds 台账写失败被兜住：判决照常落 store（台账仅记账，不承担门禁语义）
@@ -1043,26 +853,19 @@ const readStoreRaw = (storeDir, sessionId) => JSON.parse(readFileSync(storeFile(
     forChildSession: () => null,
     get: () => null,
     create: () => {},
-    update: () => {
-      throw new Error('ledger write exploded')
-    },
+    update: () => { throw new Error('ledger write exploded') },
   }
   const g3 = gate.createPlanGate({ options: { enabled: true, storeDir, planPath }, ledger: badLedger, logger: { debug: () => {} }, directory: home })
   await g3.before({ tool: 'subagent', sessionID: 'ses_led', id: 'call-led', input: { agent: 'critic' } })
   await g3.after({
-    tool: 'subagent',
-    sessionID: 'ses_led',
-    id: 'call-led',
-    input: { agent: 'critic' },
-    status: 'success',
+    tool: 'subagent', sessionID: 'ses_led', id: 'call-led', input: { agent: 'critic' }, status: 'success',
     result: { output: `${proseVerdict('pass')}\n\n${fenceJsonBlock('pass')}` },
   })
   const ledStore = readStoreRaw(storeDir, 'ses_led')
   assert.equal(ledStore.verdicts.length, 1, '台账写失败不掩盖判决落地')
 
-  ok('工具面/入口负分支：extractResultText 全形态 / register·override·check 负臂 / fail-closed / 采集与台账异常兜底')
+  ok('handle 负分支：extractResultText 全形态 / storeStem 穿越防护 / fail-closed / checkSession 三形态 / 派发与采集异常兜底 / 台账写失败兜底')
   rmSync(home, { recursive: true, force: true })
 }
 
 console.log(`\n结果：${passed} 通过 / 0 失败`)
-

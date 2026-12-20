@@ -32,7 +32,7 @@ const failures = []
 // 1) 全局三项（对 total 键）。
 const total = summary.total ?? {}
 for (const metric of ['statements', 'branches', 'functions']) {
-  const floor = (baseline.global ?? {})[metric]
+  const floor = baseline.global?.[metric]
   if (floor === undefined) continue
   const entry = total[metric]
   if (!entry) { failures.push(`global ${metric}: summary 缺指标`); continue }
@@ -75,4 +75,4 @@ if (failures.length > 0) {
   console.error('基线文件：scripts/coverage-baseline.json')
   process.exit(1)
 }
-console.log(`覆盖率达标（global ${(baseline.global ?? {}).statements}/${(baseline.global ?? {}).branches}/${(baseline.global ?? {}).functions} + ${Object.keys(baseline.paths ?? {}).length} 条重点路径）`)
+console.log(`覆盖率达标（global ${baseline.global?.statements}/${baseline.global?.branches}/${baseline.global?.functions} + ${Object.keys(baseline.paths ?? {}).length} 条重点路径）`)

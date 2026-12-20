@@ -1,23 +1,7 @@
-# REEVE（已归档 — 资产仓库）
-
-> **ARCHIVED 2026-12-19**：本项目按 R11 治理原则完成清仓——编排/路由/审查回路/记忆机械归 openchamber，模型层出边界。
-> **现身份：资产仓库，无发行物。**
-> - 9 纪律人格 → `../control-plane/.config/opencode/agent/`（junction 至 ~/.config/opencode/agent）
-> - skills/review 64 rubric → `../control-plane/.agents/skills/review/`
-> - 代码封存 tag：`gate-final`（GATE 0.2.9 终态）、`engine-final`（dynamic-workflow 0.4.2 终态）；npm 0.4.2 留档不再更新
-> - 退役前历史与裁定全文：`../HANDOFF.md`（agent-infra 根）
-
 # REEVE
 
-**A self-owned multi-agent orchestration layer for OpenCode v2.**
-
-REEVE handles three things, and together they are the name:
-
-| What it does | Historical meaning of "reeve" |
-|---|---|
-| Dispatch work to specialist agents | to assign work |
-| Keep its own ledger of child tasks — who is running, who died | to keep accounts |
-| Verify the artifacts itself instead of trusting a subagent's report | to inspect the work |
+**A content + gate plugin for OpenCode v2.** Four personas, 64 review rubrics,
+and a plan gate — registration and discipline only, no model routing.
 
 (shire reeve → sheriff: the official who supervises and keeps the accounts.)
 
@@ -25,187 +9,154 @@ REEVE handles three things, and together they are the name:
 
 ## What it is
 
-REEVE is a single OpenCode v2 plugin plus an optional OpenChamber panel. It fills
-the gaps v2 leaves open — child-task status, silent child death, concurrency
-limits, wall-clock timeouts — without writing `agents.*.model` (that key belongs
-to the OpenChamber panel).
+REEVE is a single OpenCode v2 plugin. It ships three kinds of content and one
+gate, and nothing else:
 
 ```
-GATE            in-process proxy: routing, fallback chains, ledger, catalog
-Orchestration   8 subagents + 1 visible foreman, review skill, dispatch rules
-Ledger          child-task ledger, concurrency gate, timeouts, reconciliation
-Review          independent diff review with a fixed rubric
-Panel           OpenChamber extension: chains, stats, ledger, free lane
+4 personas    foreman (primary) + critic / advisor / reviewer (hidden subagents)
+1 skill       review — 64 language/framework rubrics with a curated rule map
+plan-gate     plan-review gate over exec-class tools (pure JS, opt-in)
 ```
 
-GATE is plain JavaScript inside the plugin. There is **no proxy binary, no
-separate service, and no Bifrost/9router dependency** — those were retired in
-0.1.8/0.1.5 respectively.
-
-## Requirements
-
-- Node.js **>= 22**
-- OpenCode **v2** (tested against 2.0.32 and 2.1.3)
-- OpenChamber **>= 2.3.3** for the panel extension (2.5.0 tested)
-- One or more provider credentials in `~/.local/share/opencode/auth.json`
+There is **no proxy, no model routing, no fallback chains, no panel** — the
+engine, GATE, and the orchestration panel were retired in 0.5.0. The plugin
+also **never writes `agents.*.model`**: model selection belongs to the host
+configuration layer. Personas arrive as behavior only; you point them at any
+models you like.
 
 ## Install
 
-### 1. Engine plugin
+Requirements: Node.js **>= 22**, OpenCode v2.
+
+### npm package
+
+```sh
+npm install -g @bd7pil/reeve@0.5.0
+```
+
+### Engine config
 
 Add the plugin to `~/.config/opencode/opencode.jsonc` (or `opencode.json`):
 
 ```jsonc
 {
-  "model": "reeve/standard",
-  "plugins": ["@bd7pil/reeve@0.2.3"]
+  "plugins": ["@bd7pil/reeve@0.5.0"]
 }
 ```
 
-- `model` is required. Without it, a bare `opencode run` / a fresh composer
-  session can use the engine's default model and silently bypass GATE.
-  `reeve/standard` is the cost-first default; choose `reeve/pro`, `reeve/flash`,
-  `reeve/multimodal`, or `reeve/free` (free-pool-only, never spends) if you want a
-  different one. 0.2.0 removed the
-  `reeve/manual` single-target tier — pick a model directly in the composer instead.
-- The plugin registers five tiers and all agents itself, and on first start adds
-  `providers.reeve` (`http://127.0.0.1:18080/v1`) to the config if it is missing.
-  The write is additive, backed up, and comment-preserving.
-- GATE listens on **18080** by default when the plugin starts it. If 8080 is
-  occupied on your host, set the port explicitly:
+Or with options (the shape below also enables the plan gate for every project
+that opts in at project level — see [plan-gate](#plan-gate)):
 
 ```jsonc
 {
-  "model": "reeve/standard",
   "plugins": [
-    { "package": "@bd7pil/reeve@0.2.3", "options": { "gate": { "enabled": true, "port": 18080 } } }
-  ],
-  "providers": {
-    "reeve": {
-      "package": "@ai-sdk/openai-compatible",
-      "settings": { "baseURL": "http://127.0.0.1:18080/v1" }
+    {
+      "package": "@bd7pil/reeve@0.5.0",
+      "options": {
+        "agents": { "hideBuiltins": false },
+        "planGate": { "enabled": true }
+      }
     }
-  }
+  ]
 }
 ```
 
-### 2. OpenChamber panel (optional but recommended)
+The plugin registers the four personas and the review skill itself (existing
+host configuration wins — registration only fills gaps). It never touches your
+`model` lines.
 
-Settings → Extensions → install one of:
+## The four personas
 
-- **self-updating (git):** `https://github.com/BD7PIL/reeve#reeve`
-- **fixed zip:** `https://github.com/BD7PIL/reeve/releases/download/reeve-latest/reeve.zip`
+| Persona | Mode | Role |
+|---|---|---|
+| **foreman** | primary | The default orchestrator. Runs an intent gate on every message; small tasks take the fast lane (it implements and verifies itself); big tasks follow grill → plan → review → delegate → verify. |
+| **critic** | hidden subagent | Plan reviewer. Multiple rounds and angles; defaults to rejecting. Read-only. |
+| **advisor** | hidden subagent | Adversarial advisor. When a plan looks settled, finds the assumption it fails on and what that costs. Read-only. |
+| **reviewer** | hidden subagent | Code reviewer. Reviews diffs (not plans) and returns structured comments (severity / category / path / line / anchor). Read-only. |
 
-Grant `sessions` + `filesystem` after installation. The panel reads the plugin
-snapshot and GATE config; it never starts sessions or prompts.
+The three subagents are `hidden` (not listed in the host UI or `@` mentions),
+so the plugin injects their roster back into the `subagent` tool description —
+invisible to humans, visible to the model (`plugin/src/roster.js`).
 
-## Tiers and agents
+**Models are configured on the host side.** The plugin never writes a `model`
+key on any agent; assign models to the personas in your own OpenCode/OpenChamber
+configuration.
 
-| Tier | Chain | Agents | Purpose |
-|---|---|---|---|
-| `reeve/pro` | `reasoning` | planner, advisor, critic | strongest reasoning; text-first |
-| `reeve/standard` | `standard` | executor, reviewer | general-purpose mid tier, image-capable |
-| `reeve/flash` | `free-first` | scout, librarian | free-first, then paid fallback |
-| `reeve/multimodal` | `vision` | looker | image/PDF via files on disk; also the image route |
-| `reeve/free` | `free-only` | — (pin agents yourself) | free pool only; 502 when the pool is out, never paid |
+## The review skill
 
-Tier metadata (cost, context/output limits, release date) is filled dynamically
-from the **first target of each tier's chain** — edit a chain in the panel and
-the composer popover follows; fields the model catalog does not know are left
-out rather than guessed.
+One skill (`review`), 64 rubrics — one per language/framework/config format —
+with a machine-checked rule map (`plugin/skills/review/review-map.json`).
+The map is gated in CI (`scripts/check-review-map.mjs --check`): every rubric
+file listed exists, every rubric on disk is listed, auto-selection globs never
+collide, and the generated table inside `SKILL.md` matches the map.
 
-`foreman` is the visible primary orchestrator; it follows the session's model
-selection (top-level default `reeve/standard`).
+## plan-gate
 
-`looker` is a hidden, read-only subagent for images/PDFs **on disk**. Pasted
-images are handled by GATE directly (see below).
+A gate between "a plan was reviewed" and "exec-class tools may run". The judge
+may be a model; the verdict enforcement is code.
 
-Default chains (editable in the panel; config at
-`~/.config/opencode/reeve/fallback.jsonc`):
+- **Project-level opt-in.** Default state is **dormant**: `options.planGate.enabled`
+  not exactly `true` → no hook is mounted, nothing is intercepted, nothing is
+  recorded.
+- **Entering scope.** A session enters the gate's scope when a review is
+  dispatched — a `subagent` dispatch to a reviewer agent (default `critic`) is
+  observed and the plan file's bytes are hashed into the store at that moment.
+  Sessions that never dispatch a review are never intercepted, so opting in
+  never locks down work that needs no plan review.
+- **The gate.** Exec-class tools (matchers, default `["shell", "execute"]`,
+  overridable via `options.planGate.matchers`) are intercepted in
+  `execute.before`. At that moment the plan file is re-read and re-hashed
+  (TOCTOU check): hash matches a **pass** verdict → the call proceeds; changed
+  bytes, no verdict, rounds exhausted (cap 3), or parse failure → deny, fail-closed.
+- **Verdicts are observed, never self-reported.** The dispatch's real result is
+  collected in `execute.after`; neither the reviewer nor the reviewed party can
+  declare a verdict. The only human bypass is a manual override (store
+  rebuild + rounds reset), which is reachable by no agent path.
+- **State.** Store: `~/.reeve/plan-gate/<rootSessionId>.json`. One file per
+  root session; its existence is the session's in-scope marker. Pending
+  entries expire after 30 minutes.
 
-- `standard`: zhipu glm-5.3-flash → lmuai glm-5.3-flash → free → deepseek
-- `reasoning`: zhipu glm-5.3 → deepseek → lmuai glm-5.3-flash → free
-- `free-first`: free → zhipu glm-5.3-flash → lmuai → deepseek
-- `free-only`: free pool only (`[@free]`) — pool out or all candidates failing
-  means a 502; it never falls through to a paid target
-- `vision`: zhipu glm-5.3-flash → lmuai → free → deepseek
+Options (`options.planGate`):
 
-## Images
+| Option | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | Must be exactly `true` to mount anything |
+| `matchers` | `["shell", "execute"]` | Exec-class tool names to intercept |
+| `reviewers` | `["critic"]` | Agents whose dispatch marks review |
+| `planPath` | project-root `PLAN.md` | Default artifact path |
+| `storeDir` | `~/.reeve/plan-gate` | Store directory (tests override this) |
 
-All five tiers declare image input so the engine does not strip attachments
-before GATE sees them. When a request to `reasoning` contains an image, GATE
-routes **that request only** to the `vision` chain; the session model and
-composer selection do not change. Text requests to `reeve/pro` still use
-GLM-5.3.
-
-Pasted images have no filesystem path in OpenCode v2; they are stored inline in
-the session database. A text-only model can see only an error text, and the
-built-in `subagent` tool cannot carry attachments. REEVE therefore routes pasted
-images at the proxy layer, and uses `looker` only for file paths.
-
-## Free lane
-
-Chains can contain `@free`. At request time GATE discovers free models from
-OpenCode Zen and OpenRouter, filters them by `modalities.input` from
-`https://models.dev/api.json` (6-hour TTL, last-good cache), and expands up to
-`free.max` candidates. With `require_image: true`, only image-capable free
-models are eligible; if the metadata is unavailable, the request falls back to
-paid instead of using a text-only model. Failed free models cool down globally
-(3 failures → 600s by default).
-
-Bifrost and 9router are retired; free routing is implemented natively.
+Unknown errors while gating → deny (fail-closed); unknown errors while
+collecting → no record, noisy log. The deny is delivered by **throwing** in
+`execute.before` — on opencode 2.6.x the hook failure channel is a promise
+rejection, and an error merely *returned* is dropped silently
+(`plugin/src/index.js` adapter note §1.14).
 
 ## Files and state
 
 | Path | What |
 |---|---|
-| `~/.config/opencode/opencode.jsonc` | engine config (plugin + `model`) |
-| `~/.config/opencode/reeve/fallback.jsonc` | GATE chains/providers/free policy (panel-editable) |
-| `~/.reeve/ledger.json` | read-only snapshot for the panel |
-| `~/.reeve/gate.jsonl` | GATE request ledger (no keys) |
-
-## Upgrade notes
-
-- Remove any per-agent `model` overrides; the plugin owns the agent definitions.
-- `reeve/coding` no longer exists — use `reeve/standard`.
-- 0.2.0 removed the `reeve/manual` tier and its chain. Use `reeve/standard` as
-  the default and pick a model directly in the composer when you want a specific
-  one. Remove the `manual` chain, `agents.foreman`, and the
-  `chain_for_model["reeve/manual"]` entry from your `fallback.jsonc`, and change
-  any `"model": "reeve/manual"` line to `reeve/standard`. The plugin logs a
-  warning when it still sees a stale manual registration.
-- Remove the old `free.image_models` static list; image filtering is dynamic.
-- Bifrost/9router config, binaries, and autostart entries are obsolete; delete them.
-- A top-level `model` line is still required.
+| `~/.config/opencode/opencode.jsonc` | engine config (plugins array) |
+| `~/.reeve/plan-gate/<rootSessionId>.json` | plan-gate store (one per root session) |
+| project root `PLAN.md` | the reviewed artifact (default) |
 
 ## Development
 
 ```bash
 npm install
-npm --prefix plugin test             # plugin suite (48 test files; Windows falls back to `node plugin/test/entry.mjs`)
-npm run test:coverage                # coverage hard floor
-npm run lint
-npm --prefix extensions/reeve run build
-node extensions/reeve/scripts/audit.mjs --fixture   # 40 UI audit items
+npm run lint                                              # biome (scope: biome.json)
+npm --prefix plugin test                                  # plugin suite (pure node, zero deps)
+node scripts/check-review-map.mjs --check                 # review rubric map gate
+node scripts/check-public-tree.mjs --root . --exclude docs --exclude .zcode   # public tree gate
 ```
 
-CI runs lint, plugin tests on Ubuntu 22/24 and Windows 24, coverage, the
-extension build/byte-identical check, the UI audit, the config sample, and the
-public-tree gate. Releases use npm Trusted Publishing (OIDC) and SLSA
-provenance. See [CHANGELOG.md](CHANGELOG.md) for release notes.
+CI (`.github/workflows/ci.yml`) runs exactly those four: biome lint, the plugin
+suite (node 22 + 24), and the two gates. Releases ship from
+`.github/workflows/publish.yml` on `v*` tags via npm Trusted Publishing (OIDC)
+with SLSA provenance. See [CHANGELOG.md](CHANGELOG.md) for release notes.
 
-Development records (`PLAN`, `HANDOFF`, `PROGRESS`, research notes) are kept in
-the private development tree and are not part of the public repository. Public
-references point only to files in this tree.
-
-## Known limitations
-
-- Free-model catalogs and rate limits change; availability is best-effort.
-- Third-party relays can have quota/cache surprises; the default chains keep
-  auditable official providers as the paid backstop.
-- Image routing requires GATE to be enabled. PDF/video are not declared by the
-  tiers; convert or extract text first.
-- Review false-positive rate is not yet measured over a long window.
+The former orchestration extension lives archived under `archive/reeve`
+(untouched; kept for history only).
 
 ## License
 

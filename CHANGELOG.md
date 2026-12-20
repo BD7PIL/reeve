@@ -1,7 +1,41 @@
 # Changelog
 
 Newest first. Versions follow the plugin package (`plugin/package.json`); the
-panel extension has its own tags (`reeve-<version>`).
+archived panel extension keeps its own historical tags (`reeve-<version>`).
+
+## 0.5.0 — 2026-12-21
+
+**Trimmed to a content + gate plugin.** Everything that was routing or
+machinery is gone; what ships is personas, a review skill, and the plan gate.
+
+- **Trimmed to content + gate.** The engine (`plugin/src/engine/`), the GATE
+  proxy (`plugin/src/gate/`, `src/models.js`, `src/ledger.js`, concurrency /
+  snapshot / stats / supervisor / terminal-gate), and the OpenChamber
+  orchestration panel (`extensions/reeve`) are all removed. What remains: four
+  flat modules (`src/index.js`, `src/register.js`, `src/roster.js`,
+  `src/plan-gate.js`), 4 agent files, the `review` skill with its 64 rubrics,
+  and the plan-gate core. Zero runtime dependencies; the npm pack gate
+  (`scripts/check-plugin-pack.mjs`) still holds.
+- **Four personas, zero model binding.** foreman (primary, orchestrator),
+  critic (plan review), advisor (adversarial advisor), reviewer (code diff
+  review) — none carries a `model` key, ever. Model selection belongs to the
+  host configuration layer; the plugin only registers behavior. The three
+  hidden subagents get their roster injected back into the `subagent` tool
+  description (`src/roster.js`) so the model can see them.
+- **plan-gate adapter fix (§1.14).** On opencode 2.6.x the JS-hook failure
+  channel is a promise rejection — an error merely *returned* from
+  `execute.before` is dropped by the engine (`Effect.tryPromise` catches only
+  rejects), so a deny verdict would silently let the tool run. The assembly
+  layer now re-throws returned errors; unknown gate errors are converted to
+  deny (fail-closed) and thrown as well.
+- **provision trimmed.** `plugin/provision.json` drops the extension and
+  configSync sections: no binary artifact, no extension, no config sync — the
+  package injects 4 personas + 1 skill + the plan gate at runtime.
+- **`extensions/reeve` archived.** Moved verbatim to `archive/reeve` (git mv,
+  history preserved). The panel build/audit CI legs and the
+  `reeve-extension` / `upstream-models` workflows are retired; CI is now lint +
+  plugin tests + review-map / public-tree gates, and `publish.yml` continues
+  to ship the plugin on `v*` tags.
 
 ## 0.4.2 — 2026-11-26
 

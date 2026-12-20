@@ -1,9 +1,9 @@
 // 静态守门：**Bifrost 不许回流**。
 //
-// 为什么要有这条测试：Bifrost（v2 时代的代理层）已经整体退役 —— 现在是 GATE（`src/gate/`）。
-// 退役是靠一次大删除完成的，而"删干净"这件事最容易在后续小改里被慢慢破坏
-// （有人从旧分支抄一段代码、从历史文档抄一段引用、或把 pin 名字又写回来）。
-// 这条测试把"回流"变成红灯，而不是让它在某次发布后才被发现。
+// 为什么要有这条测试：Bifrost（v2 时代的代理层）已经整体退役（0.5.0 起连 GATE `src/gate/`
+// 也随 engine/ 一起裁掉，插件只剩内容 + plan-gate）。退役是靠一次大删除完成的，而"删干净"
+// 这件事最容易在后续小改里被慢慢破坏（有人从旧分支抄一段代码、从历史文档抄一段引用、
+// 或把 pin 名字又写回来）。这条测试把"回流"变成红灯，而不是让它在某次发布后才被发现。
 //
 //   node plugin/test/guard.mjs
 //
@@ -11,7 +11,7 @@
 // extensions/reeve/src/**（面板源码 —— 面板产物在 panel/ 下，由构建步骤保证与 src 一致）。
 
 import assert from 'node:assert/strict'
-import { readFileSync, readdirSync, statSync } from 'node:fs'
+import { readFileSync, readdirSync, } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -87,9 +87,9 @@ const SCAN = [
 // 反向确认扫描真的覆盖到了东西（防止路径写错导致"空扫全过"）
 {
   assert.ok(SCAN.length >= 15, `扫描面至少 15 个文件（实际 ${SCAN.length}）`)
-  const gateFiles = SCAN.filter((p) => p.includes(`${join('src', 'gate')}`))
-  assert.ok(gateFiles.length >= 5, `GATE 模块在扫描面里（实际 ${gateFiles.length}）`)
-  ok('守门自身：扫描面非空且包含 GATE 模块')
+  const srcFiles = SCAN.filter((p) => p.includes(join('plugin', 'src')))
+  assert.ok(srcFiles.length >= 4, `plugin/src 的模块在扫描面里（实际 ${srcFiles.length}）`)
+  ok('守门自身：扫描面非空且包含 plugin/src 模块')
 }
 
 console.log(`\n守门测试：${passed} 项全过`)

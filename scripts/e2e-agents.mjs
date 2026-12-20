@@ -22,7 +22,7 @@ const require_ = createRequire(import.meta.url)
 
 let failures = 0
 const pass = (label) => console.log(`  ✓ ${label}`)
-const fail = (label, detail) => { failures += 1; console.log(`  ✗ E2E-FAIL ${label}${detail ? '：' + detail : ''}`) }
+const fail = (label, detail) => { failures += 1; console.log(`  ✗ E2E-FAIL ${label}${detail ? `：${detail}` : ''}`) }
 const note = (label) => console.log(`  · ${label}`)
 const section = (label) => console.log(`\n== ${label} ==`)
 
@@ -133,5 +133,5 @@ section('E2E-4 foreman 完整管线：跨模块任务仍走 plan+评审')
 }
 
 // ---------- 汇总 ----------
-console.log(`\nE2E 结果：${failures === 0 ? '全部通过' : failures + ' 项失败'}`)
+console.log(`\nE2E 结果：${failures === 0 ? '全部通过' : `${failures} 项失败`}`)
 process.exit(failures === 0 ? 0 : 1)

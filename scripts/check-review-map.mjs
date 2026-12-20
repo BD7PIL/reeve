@@ -212,7 +212,7 @@ function validate(map) {
   return problems;
 }
 
-function extractBlock(text, path) {
+function extractBlock(text, _path) {
   const start = text.indexOf(BEGIN);
   const end = text.indexOf(END);
   if (start === -1 || end === -1 || end < start) return null;

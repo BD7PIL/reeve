@@ -78,9 +78,9 @@ const required = [
   'skills/review/SKILL.md',
   'skills/review/default.md',
   'src/index.js',
-  'src/gate/gate.js',
-  'src/gate/config.js',
-  'src/stats.js',
+  'src/register.js',
+  'src/roster.js',
+  'src/plan-gate.js',
 ]
 for (const rel of required) {
   if (!paths.includes(rel)) problems.push(`缺文件：${rel}`)
@@ -162,7 +162,7 @@ const PATTERNS = [
   [/-----BEGIN [A-Z ]*PRIVATE KEY-----/, '私钥字面'],
   [/192\.168\.\d{1,3}\.\d{1,3}/, '内网地址'],
   [/\bsshpass\b/, 'sshpass'],
-  [/REEVE_KEY_[A-Z0-9_]+\s*[=:]\s*['"]?[A-Za-z0-9_\-]{16,}/, '真实密钥赋值'],
+  [/REEVE_KEY_[A-Z0-9_]+\s*[=:]\s*['"]?[A-Za-z0-9_-]{16,}/, '真实密钥赋值'],
 ]
 for (const rel of paths) {
   if (!/\.(js|mjs|json|md|jsonc)$/.test(rel)) continue
