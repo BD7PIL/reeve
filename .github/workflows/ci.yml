@@ -3,7 +3,8 @@
 #   ① lint：biome（只查不格式化；范围见 biome.json —— plugin/src、plugin/test、scripts）
 #   ② 插件测试：4 人格注册 + review skill + plan-gate 语义（guard/entry/plan-gate/content-plugin-gate）
 #   ③ review rubric 映射门禁：review-map.json 与 plugin/skills/review/ 的 rubric 一致
-#   ④ 公开树门禁：内网地址 / 个人路径 / 凭据形状
+#   ④ ZCode 包装门禁：marketplace.json ↔ zcode/ 清单、agents/skill、SHA256SUMS、与 plugin/skills/review 同步
+#   ⑤ 公开树门禁：内网地址 / 个人路径 / 凭据形状
 #
 # 0.5.0 起不再有：引擎与 GATE 的专项腿、extension 构建/面板审计（extensions/reeve 已归档到
 # archive/reeve）、覆盖率硬门槛、引擎配置样板。发布走 publish.yml（tag 触发），npm 包内容
@@ -55,7 +56,7 @@ jobs:
       - run: npm --prefix plugin test
 
   gates:
-    name: 门禁（review rubric 映射 / 公开树）
+    name: 门禁（review rubric 映射 / ZCode 包装 / 公开树）
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -65,4 +66,5 @@ jobs:
           node-version: 24
       # docs/ 与 .zcode/ 不随公开树发布，导出时会被剪掉；其余文件必须干净。
       - run: node scripts/check-review-map.mjs --check
+      - run: node scripts/check-zcode-pack.mjs
       - run: node scripts/check-public-tree.mjs --root . --exclude docs --exclude .zcode

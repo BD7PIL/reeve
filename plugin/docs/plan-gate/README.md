@@ -127,8 +127,9 @@ captures.jsonl 的 stdin 字段形状逐字段吻合）：
 ## 一键回归
 
 ```bash
-node D:/develop/agent-infra/AgentConfig/plan-gate/tests/regression.run.mjs   # 14 场景（全合成 + 真实录制重放）
-node --test D:/develop/agent-infra/AgentConfig/plan-gate/tests/core.test.mjs # 核心 46 项
+# 历史命令：P1 适配器的回归脚本已随开发仓退役，路径以 ... 占位；当前测试见 plugin/test/
+node .../plan-gate/tests/regression.run.mjs   # 14 场景（全合成 + 真实录制重放）
+node --test .../plan-gate/tests/core.test.mjs # 核心 46 项
 ```
 
 回归首步 = R2-1 共享规格校验：重算本机 reeve 仓 `plugin/test/fixtures/decision-matrix.json`
@@ -138,7 +139,7 @@ harness 全程经 `ZCODE_PLAN_GATE_HOME` 把 store 指到临时目录，**绝不
 
 ## 手工清单（P1 收尾前必须真人做完）
 
-### P0 真机探针 1–8（计划 P0 节，样本落 `D:\develop\OpenCodeConfig\fixtures\hook-payload\`，另录一套完整事件序列 `sequence-<日期>/`）
+### P0 真机探针 1–8（计划 P0 节，样本落 `fixtures/hook-payload/`，另录一套完整事件序列 `sequence-<日期>/`）
 
 每个样本一个 `.json` 文件，信封格式（录完即被 `tests/regression.run.mjs` 末步「real-payload
 replay」自动纳入，断言薄壳对真实字节只落 0/2 两出口；目录缺席时该步响亮 SKIP）：
@@ -164,7 +165,7 @@ replay」自动纳入，断言薄壳对真实字节只落 0/2 两出口；目录
 临时仓库 + workspace 级 `.zcode/config.json`（隔离用户域）→
 ① 放行会话：派 critic → 双通道一致 pass → ExitPlanMode 放行；
 ② deny 会话：改盘上方案文件 → ExitPlanMode 被拦、文案可见。
-转录 + 日志行归档 `D:\develop\OpenCodeConfig\evidence\p1\`。
+转录 + 日志行归档 `evidence/p1/`。
 
 ### live sync（部署解除冻结后）
 

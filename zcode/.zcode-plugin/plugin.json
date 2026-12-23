@@ -1,0 +1,10 @@
+{
+  "name": "reeve",
+  "version": "0.5.0",
+  "description": "REEVE for ZCode: critic / advisor / ocr-reviewer personas and the 64-rubric ocr-review skill. Registration and discipline only, no model routing, no gate.",
+  "author": {
+    "name": "bd7pil"
+  },
+  "agents": "./agents",
+  "skills": "./skills"
+}

@@ -3,6 +3,19 @@
 Newest first. Versions follow the plugin package (`plugin/package.json`); the
 archived panel extension keeps its own historical tags (`reeve-<version>`).
 
+## Unreleased — ZCode plugin packaging
+
+- **`zcode/` + root `marketplace.json`.** The same REEVE 0.5.0 content now
+  ships as a ZCode plugin: the three reeve subagent personas in ZCode form
+  (`advisor` / `critic` / `ocr-reviewer`) under `zcode/agents/` and the
+  `ocr-review` skill (64 rubrics under `references/`) under
+  `zcode/skills/ocr-review/`. Pure reeve: no plan-gate and no foreman (ZCode's
+  primary agent is not replaceable).
+- **Packaging gate.** `scripts/check-zcode-pack.mjs` asserts the marketplace
+  entry and manifest agree, component paths stay inside the plugin root, agent
+  frontmatter names match file stems, `references/SHA256SUMS` verifies, and the
+  ZCode rubric copies match `plugin/skills/review/` byte-for-byte. Wired into CI.
+
 ## 0.5.0 — 2026-12-21
 
 **Trimmed to a content + gate plugin.** Everything that was routing or

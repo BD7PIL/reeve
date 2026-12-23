@@ -14,8 +14,8 @@
 #   · `.zcode/` —— 施工草稿（plan / probe / shots）
 # 所以不能用"推 master"这种办法：git 的历史一样会被上传。开发历史留在本地仓库。
 #
-# 推完 GitHub 上就是：README（公开面）+ plugin/ + extensions/ + config/ + proxy/ + scripts/ + licenses/
-# + .github/workflows（CI 与发布）。CI 会对这次推送重跑一遍。
+# 推完 GitHub 上就是：README（公开面）+ plugin/ + zcode/ + marketplace.json + config/ + scripts/ + licenses/
+# + archive/ + .github/workflows（CI 与发布）。CI 会对这次推送重跑一遍。
 set -euo pipefail
 
 EXCLUDE=(docs .zcode)
@@ -48,7 +48,7 @@ for p in "${EXCLUDE[@]}"; do
 done
 
 # 硬闸门：剪完必须还剩下这几样，否则宁可不推。
-for need in README.md LICENSE NOTICE.md plugin/package.json extensions/reeve/package.json .github/workflows/ci.yml; do
+for need in README.md LICENSE NOTICE.md plugin/package.json marketplace.json zcode/.zcode-plugin/plugin.json .github/workflows/ci.yml; do
   [ -e "$OUT/$need" ] || { echo "✗ 公开树缺 $need —— 中止"; exit 1; }
 done
 # 反向闸门：内网地址、个人主目录、开发机路径、凭据形状一律不许进公开树。
@@ -60,6 +60,10 @@ node "$OUT/scripts/check-public-tree.mjs" --root "$OUT" || {
 }
 node "$OUT/scripts/check-doc-links.mjs" --root "$OUT" || {
   echo "✗ 公开树过不了 check-doc-links —— 中止"
+  exit 1
+}
+node "$OUT/scripts/check-zcode-pack.mjs" || {
+  echo "✗ 公开树过不了 check-zcode-pack —— 中止"
   exit 1
 }
 

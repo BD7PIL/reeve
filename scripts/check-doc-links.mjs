@@ -30,7 +30,7 @@ const FILES = [
   'CODE_OF_CONDUCT.md',
   'NOTICE.md',
   'plugin/README.md',
-  'extensions/reeve/README.md',
+  'zcode/README.md',
 ]
 
 const FORBIDDEN = [/(^|\/)docs\//, /(^|\/)\.zcode\//]

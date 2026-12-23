@@ -65,6 +65,19 @@ The plugin registers the four personas and the review skill itself (existing
 host configuration wins — registration only fills gaps). It never touches your
 `model` lines.
 
+## ZCode plugin
+
+The same content also ships as a ZCode plugin under `zcode/` (marketplace
+catalog: root `marketplace.json`). It bundles the three reeve subagent personas
+in ZCode form (`advisor` / `critic` / `ocr-reviewer`) and the `ocr-review`
+skill (64 rubrics under `references/`). No plan-gate and no foreman (ZCode's
+primary agent is not replaceable).
+
+Install: Plugin Marketplace → Add → Add Plugin Marketplace → paste the GitHub
+repo `BD7PIL/reeve` → Personal → `reeve` → Install. A new session shows the
+`reeve:<name>` subagents and the `ocr-review` skill.
+Packaging gate: `node scripts/check-zcode-pack.mjs`.
+
 ## The four personas
 
 | Persona | Mode | Role |
@@ -131,6 +144,66 @@ collecting → no record, noisy log. The deny is delivered by **throwing** in
 `execute.before` — on opencode 2.6.x the hook failure channel is a promise
 rejection, and an error merely *returned* is dropped silently
 (`plugin/src/index.js` adapter note §1.14).
+
+## 与 deep-memory 0.17 共存
+
+[deep-memory](https://github.com/BD7PIL/opencode-deep-memory) 0.17 registers
+hooks on the same faces this plugin uses. Hooks execute **in registration
+order** (opencode `packages/core/src/plugin/hooks.ts:81-107`), and each hook
+sees the bytes the previous hook produced. Register deep-memory **after**
+reeve:
+
+```jsonc
+// opencode.json (v2)
+{ "plugins": ["<reeve>", "<deep-memory>"] }  // ← order matters
+```
+
+| Face | Who sees the original bytes | Who produces the final bytes |
+|---|---|---|
+| `tool.execute.after` (v2) / `tool.execute.after` (v1) | reeve, first (raw tool result) | deep-memory, last — its capped bytes are what gets persisted and sent |
+| `context` (v2) / `messages.transform` (v1) | reeve, first | deep-memory, last — its idempotent transforms produce the request bytes |
+
+Byte-passing semantics (mirror of deep-memory's README「与 reeve 共存」,
+H9-Q17 两侧声明, 2026-12-22):
+
+- **`tool.execute.after`**: all mutations — reeve's rewrites and deep-memory's
+  caps — happen before the result is normalized/persisted and before the next
+  request. The provider never sees the pre-mutation bytes either way, so hook
+  order does not change the cache outcome; it changes *whose* bytes are final.
+  With deep-memory last, its cap is the final word and its `.tool-outputs`
+  dump + `deep_expand` hash refer to bytes that match what was actually
+  persisted.
+- **If the order is inverted** (deep-memory before reeve): reeve's rewrite can
+  overwrite deep-memory's capped bytes — the cap becomes void and the CCR
+  original no longer matches the persisted text. That is a recovery-fidelity
+  regression on deep-memory's side, **not** a cache regression (still zero
+  pre-persistence rewrites).
+- **`context` hook**: deep-memory's transforms are idempotent per class on a
+  FIXED message array EXCEPT G9's per-pass quota: while more than 2 matching
+  CCR hashes remain unannotated on the target user message, later passes
+  (after the throttle) append the remaining already-matched hashes one batch
+  per pass even with no new CCR entry or message; a pass with no unannotated
+  match changes nothing. As the session grows, every new event is still a
+  one-time prefix break: a newly aging-out error (path 4), a newly aging-out
+  injected message (path 2), a new duplicate call (path 6), or a newly matched
+  CCR entry (G9) each changes bytes once (see the CACHE DISCIPLINE list). G9's
+  annotation marker is per (message, hash): one pass may append up to 2
+  different-hash annotations to the target user message (the last user message
+  carrying text), later passes append newly matched or quota-leftover hashes
+  (not a one-time global cost), and every append rewrites bytes from the
+  target user message position onward when assistant/tool messages trail it.
+  Running last therefore costs at most one re-prefill per mutation pass/EVENT
+  as the session grows, not a permanent 0. reeve rewriting after deep-memory
+  would similarly re-order whose bytes are final without changing the cache
+  mechanics.
+- **`compaction` hook**: deep-memory only appends one stable handoff line (the
+  checkpoint index); reeve never replaces the compaction prompt either, so the
+  two compose cleanly — ordering only affects the sequence of appended
+  strings.
+
+Authoritative wording lives on both sides in identical terms: deep-memory
+`README.md`「与 reeve 共存」and this section. Where they drift, fix both in the
+same change.
 
 ## Files and state
 

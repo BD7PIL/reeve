@@ -63,6 +63,17 @@ npm install -g @bd7pil/reeve@0.5.0
 四个人格与 review skill 由插件自行注册（宿主已有配置优先——注册只补缺），不动你的
 `model` 行。
 
+## ZCode 插件
+
+同样的内容也以 ZCode 插件形式放在 `zcode/`（市场目录清单：根 `marketplace.json`）。它带
+三个 reeve 子代理人格的 ZCode 版（`advisor` / `critic` / `ocr-reviewer`）与
+`ocr-review` 技能（64 份 rubric 在 `references/` 下）。纯 reeve：不含 plan-gate 与
+foreman（ZCode 主 agent 不可替换）。
+
+装法：插件市场 → 添加 → 添加插件市场 → 粘贴 GitHub 仓库 `BD7PIL/reeve` → 个人 →
+`reeve` → 安装。新会话里子代理显示为 `reeve:<名字>`，技能为 `ocr-review`。
+包装校验：`node scripts/check-zcode-pack.mjs`。
+
 ## 四个人格的分工
 
 | 人格 | 模式 | 职责 |
