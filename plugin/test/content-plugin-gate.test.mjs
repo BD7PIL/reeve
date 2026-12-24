@@ -131,10 +131,10 @@ const ok = (label) => {
   assert.equal(provision.schema, 1, 'schema === 1')
   assert.ok(typeof provision.name === 'string' && provision.name.length > 0, 'name 非空字符串')
   assert.ok(typeof provision.version === 'string' && provision.version.length > 0, 'version 非空字符串')
-  assert.equal(provision.enginePlugin?.spec, '@bd7pil/reeve@0.5.0', 'enginePlugin.spec === @bd7pil/reeve@0.5.0')
+  assert.equal(provision.enginePlugin?.spec, '@bd7pil/reeve@0.5.1', 'enginePlugin.spec === @bd7pil/reeve@0.5.1')
   assert.ok(!('extension' in provision), '无 extension 键（随 engine/ 退役）')
   assert.ok(!('configSync' in provision), '无 configSync 键（随 engine/ 退役）')
-  ok('打包：provision.json 过 schema（schema=1 / name / version / spec=@bd7pil/reeve@0.5.0 / 无 extension·configSync）')
+  ok('打包：provision.json 过 schema（schema=1 / name / version / spec=@bd7pil/reeve@0.5.1 / 无 extension·configSync）')
 
   // ── plan-gate.js 不再引用已删模块词汇 ──
   const gateSource = readFileSync(join(pluginRoot, 'src', 'plan-gate.js'), 'utf8')

@@ -10,7 +10,7 @@ license: Apache-2.0
 > 规则来自 [alibaba/open-code-review](https://github.com/alibaba/open-code-review)
 > tag **v1.13.8**（Apache-2.0，`Copyright 2026 Alibaba`，commit `4236c87`）。
 > 64 份原样副本在 `references/`，逐份 sha256 见 `references/SHA256SUMS`，许可原文见 `LICENSE`。
-> **本文件与 `review-map.json` 是自写内容（MIT），不属于上游。**
+> **本文件为自写内容（MIT）；下方映射表内联自 `plugin/skills/review/review-map.json`，该文件不随 ZCode 包发布。**
 >
 > **用法**：先读 `references/default.md` 的五维总纲，再按下表取被审文件对应的那一份。
 > 表外格式（`.sh`、`Dockerfile`、`Makefile`、`.html` 等上游未覆盖的）**只用 `default.md`**。

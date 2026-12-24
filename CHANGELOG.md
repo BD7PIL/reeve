@@ -3,7 +3,9 @@
 Newest first. Versions follow the plugin package (`plugin/package.json`); the
 archived panel extension keeps its own historical tags (`reeve-<version>`).
 
-## Unreleased — ZCode plugin packaging
+## 0.5.1 — 2026-12-24
+
+**ZCode plugin packaging.**
 
 - **`zcode/` + root `marketplace.json`.** The same REEVE 0.5.0 content now
   ships as a ZCode plugin: the three reeve subagent personas in ZCode form
@@ -15,6 +17,15 @@ archived panel extension keeps its own historical tags (`reeve-<version>`).
   entry and manifest agree, component paths stay inside the plugin root, agent
   frontmatter names match file stems, `references/SHA256SUMS` verifies, and the
   ZCode rubric copies match `plugin/skills/review/` byte-for-byte. Wired into CI.
+- **Version closure + SKILL.md notice fix.** `plugin/package.json`,
+  `plugin/provision.json` (version + `enginePlugin.spec`), the npm lockfile,
+  `zcode/.zcode-plugin/plugin.json`, and root `marketplace.json` move to
+  0.5.1 so installed ZCode copies refresh the version-keyed cache. The
+  `zcode/skills/ocr-review/SKILL.md` notice no longer claims a sibling
+  `review-map.json` ships with the skill: it now says the file itself is MIT
+  and the mapping table below is inlined from
+  `plugin/skills/review/review-map.json`, which is not part of the ZCode
+  package.
 
 ## 0.5.0 — 2026-12-21
 
