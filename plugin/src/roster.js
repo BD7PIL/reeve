@@ -1,9 +1,11 @@
 // subagent 名册 —— 注入到 `subagent` 工具的描述里。
 //
-// 为什么需要它：0.5.0 的三个评审/顾问人格（critic/advisor/reviewer）是 `mode: subagent`
-// 且带 `hidden: true`（前台不可见、宿主的 @ 提及列表也不列它们）。代价是**引擎自己的
-// "Available subagents:" 宣传段也会把它们滤掉**（v2 的 subagent 工具 context 钩子只列
-// `!agent.hidden`）。→ 由本插件把名册**补回工具描述**：人看不见，模型看得见。
+// 为什么需要它：0.5.0 的三个评审/顾问人格里，critic/advisor 至今是 `mode: subagent`
+// （前台 agent 选择器与宿主 @ 提及列表不列它们）；reviewer 自 0.6.0 起改为 `mode: all`
+// ——前台可选择（agent 选择器 / OpenChamber 审查槽），subagent 工具执行只拦 `mode:"primary"`，
+// foreman 编排派遣不受影响（opencode 2.6.6 bundle 实证）。人格 md 自 0.5.0 起零
+// `^model:` / `^hidden:` 行（打包门禁钉死），可见性语义全由 mode 表达。→ 由本插件把
+// 名册**补回工具描述**：subagent 派遣面上，模型看得见全量人格清单。
 //
 // 这份名册与 `agents/*.md` 一一对应（名字必须逐字一致，否则 subagent 工具会回
 // "Unknown agent"）。测试盯着"名字不漂移"。foreman 是主位（mode: primary），不在名册。

@@ -1,6 +1,6 @@
 ---
 description: Code reviewer. Reviews diffs (not plans) and returns structured comments with required fields. Read-only.
-mode: subagent
+mode: all
 permissions:
   - action: "*"
     resource: "*"

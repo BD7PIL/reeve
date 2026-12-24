@@ -3,6 +3,39 @@
 Newest first. Versions follow the plugin package (`plugin/package.json`); the
 archived panel extension keeps its own historical tags (`reeve-<version>`).
 
+## 0.6.0 — 2026-12-24
+
+**Reviewer goes foreground-selectable (`mode: all`).**
+
+- **`plugin/agents/reviewer.md` frontmatter: `mode: subagent` → `mode: all`**
+  (`hidden` semantics unchanged — the persona files carry zero `^hidden:`
+  lines since 0.5.0, enforced by the pack gate). Semantic effect: the reviewer
+  moves from "orchestration-internal only" to "selectable in the foreground
+  (agent picker / OpenChamber review-slot dialog) **and** dispatchable by the
+  foreman orchestration". Evidence from the opencode 2.6.6 bundle: subagent
+  tool execution only intercepts `mode === "primary"` ("Agent X cannot run as
+  a subagent"), so `mode: "all"` agents remain dispatchable through the
+  `subagent` tool, while OpenChamber's review dialog accepts
+  mode ∈ {primary, all} for its reviewer slot. critic/advisor stay
+  `mode: subagent` — this change touches only the reviewer, whose user-facing
+  scenario is the OpenChamber review slot.
+- **Roster untouched, comments truthful.** `src/roster.js` still injects the
+  persona roster into the `subagent` tool description and `reviewer` stays in
+  it; the header comment no longer claims a `hidden: true` frontmatter key
+  that 0.5.0 removed from all persona files (the pack gate has banned
+  `^model:` / `^hidden:` lines ever since) — visibility semantics are now
+  expressed purely through `mode`.
+- **Regression guards.** New assertions pin the modes: gate test checks each
+  persona's frontmatter (`reviewer: all`, `critic`/`advisor: subagent`,
+  `foreman: primary`); `entry.mjs` pins the same at runtime through
+  `loadAgents()`.
+- **Version closure 0.5.2 → 0.6.0** (behavior change ⇒ minor): plugin
+  `package.json` + `package-lock.json` (both fields), `provision.json`
+  (version + `enginePlugin.spec` + comment), `zcode/.zcode-plugin/plugin.json`,
+  root `marketplace.json`, README / README.zh-CN Install-section current
+  version. `zcode/` content unchanged (the ZCode agent system has no
+  `mode` semantics; only its version closes).
+
 ## 0.5.2 — 2026-12-24
 
 **Compaction-domain roster symmetry.**

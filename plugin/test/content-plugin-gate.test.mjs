@@ -109,13 +109,21 @@ const ok = (label) => {
   const agentFiles = readdirSync(agentsDir).filter((f) => f.endsWith('.md')).sort()
   assert.deepEqual(agentFiles, ['advisor.md', 'critic.md', 'foreman.md', 'reviewer.md'], 'agents/ 恰 4 份 md')
   const offenders = []
+  const modes = {}
   for (const f of agentFiles) {
     const lines = readFileSync(join(agentsDir, f), 'utf8').split(/\r?\n/)
     if (lines.some((l) => /^model:/.test(l))) offenders.push(`${f}: ^model:`)
     if (lines.some((l) => /^hidden:/.test(l))) offenders.push(`${f}: ^hidden:`)
+    const modeLine = lines.find((l) => /^mode:/.test(l))
+    modes[f.replace(/\.md$/, '')] = modeLine ? modeLine.replace(/^mode:\s*/, '').trim() : undefined
   }
   assert.deepEqual(offenders, [], `agents md 不得含 ^model: / ^hidden: 行：${offenders.join(' | ')}`)
-  ok('打包：agents/ 恰 4 份 md（advisor/critic/foreman/reviewer），零 ^model: / ^hidden: 行')
+  assert.deepEqual(
+    modes,
+    { advisor: 'subagent', critic: 'subagent', foreman: 'primary', reviewer: 'all' },
+    'frontmatter mode 钉死：critic/advisor=subagent，foreman=primary，reviewer=all（0.6.0 防回退）',
+  )
+  ok('打包：agents/ 恰 4 份 md（advisor/critic/foreman/reviewer），零 ^model: / ^hidden: 行；mode= advisor·critic subagent / foreman primary / reviewer all')
 
   // ── plugin/skills/review/ 恰 64 份 rubric md（SKILL.md 与 UPSTREAM.sha256 除外计数）──
   const reviewDir = join(pluginRoot, 'skills', 'review')
@@ -131,10 +139,10 @@ const ok = (label) => {
   assert.equal(provision.schema, 1, 'schema === 1')
   assert.ok(typeof provision.name === 'string' && provision.name.length > 0, 'name 非空字符串')
   assert.ok(typeof provision.version === 'string' && provision.version.length > 0, 'version 非空字符串')
-  assert.equal(provision.enginePlugin?.spec, '@bd7pil/reeve@0.5.2', 'enginePlugin.spec === @bd7pil/reeve@0.5.2')
+  assert.equal(provision.enginePlugin?.spec, '@bd7pil/reeve@0.6.0', 'enginePlugin.spec === @bd7pil/reeve@0.6.0')
   assert.ok(!('extension' in provision), '无 extension 键（随 engine/ 退役）')
   assert.ok(!('configSync' in provision), '无 configSync 键（随 engine/ 退役）')
-  ok('打包：provision.json 过 schema（schema=1 / name / version / spec=@bd7pil/reeve@0.5.2 / 无 extension·configSync）')
+  ok('打包：provision.json 过 schema（schema=1 / name / version / spec=@bd7pil/reeve@0.6.0 / 无 extension·configSync）')
 
   // ── plan-gate.js 不再引用已删模块词汇 ──
   const gateSource = readFileSync(join(pluginRoot, 'src', 'plan-gate.js'), 'utf8')

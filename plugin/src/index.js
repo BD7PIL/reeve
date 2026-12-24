@@ -1,9 +1,9 @@
 // REEVE 0.5.0 —— 内容+门禁插件入口（opencode v2）。
 //
 // 装配层只做两件事（0.5.0 裁定，plan §1.2）：
-//   ① 注册：4 个人格（foreman 主位 + critic/advisor/reviewer 三个 hidden subagent）
-//      与 1 个 skill（review，64 份 rubric），全部从插件包注入（register.js）；
-//      subagent 名册补进 `subagent` 工具描述（roster.js）。
+//   ① 注册：4 个人格（foreman 主位 + critic/advisor 编排向 subagent + reviewer 自
+//      0.6.0 起 mode:all 前台可选）与 1 个 skill（review，64 份 rubric），全部从
+//      插件包注入（register.js）；subagent 名册补进 `subagent` 工具描述（roster.js）。
 //   ② plan-gate 挂载（plan-gate.js）：execute.before 拦 exec 类工具 + dispatch-review
 //      观测、execute.after 采集评审判决。激活 = options.planGate.enabled === true
 //      （缺省 dormant：一个字节不记、一个调用不拦）。

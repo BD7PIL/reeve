@@ -31,7 +31,7 @@ Requirements: Node.js **>= 22**, OpenCode v2.
 ### npm package
 
 ```sh
-npm install -g @bd7pil/reeve@0.5.2
+npm install -g @bd7pil/reeve@0.6.0
 ```
 
 ### Engine config
@@ -40,7 +40,7 @@ Add the plugin to `~/.config/opencode/opencode.jsonc` (or `opencode.json`):
 
 ```jsonc
 {
-  "plugins": ["@bd7pil/reeve@0.5.2"]
+  "plugins": ["@bd7pil/reeve@0.6.0"]
 }
 ```
 
@@ -51,7 +51,7 @@ that opts in at project level — see [plan-gate](#plan-gate)):
 {
   "plugins": [
     {
-      "package": "@bd7pil/reeve@0.5.2",
+      "package": "@bd7pil/reeve@0.6.0",
       "options": {
         "agents": { "hideBuiltins": false },
         "planGate": { "enabled": true }

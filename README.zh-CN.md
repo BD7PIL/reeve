@@ -30,7 +30,7 @@ plan-gate    方案评审门禁，拦 exec 类工具（纯 JS，opt-in）
 ### npm 包
 
 ```sh
-npm install -g @bd7pil/reeve@0.5.2
+npm install -g @bd7pil/reeve@0.6.0
 ```
 
 ### 引擎配置
@@ -39,7 +39,7 @@ npm install -g @bd7pil/reeve@0.5.2
 
 ```jsonc
 {
-  "plugins": ["@bd7pil/reeve@0.5.2"]
+  "plugins": ["@bd7pil/reeve@0.6.0"]
 }
 ```
 
@@ -50,7 +50,7 @@ npm install -g @bd7pil/reeve@0.5.2
 {
   "plugins": [
     {
-      "package": "@bd7pil/reeve@0.5.2",
+      "package": "@bd7pil/reeve@0.6.0",
       "options": {
         "agents": { "hideBuiltins": false },
         "planGate": { "enabled": true }

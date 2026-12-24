@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "name": "reeve",
-  "version": "0.5.2",
+  "version": "0.6.0",
   "license": "MIT",
-  "//": "REEVE 0.5.2 在 ocrc 实例里的装配说明。**没有二进制工件、没有扩展、没有配置同步** —— 0.5.0 起是纯内容+门禁插件：4 个人格 + 1 个 skill（review，64 份 rubric）+ plan-gate 门禁（纯 JS），全部随引擎插件包注入并在运行时注册；extension/configSync 节随 engine/ 退役一并删除。",
+  "//": "REEVE 0.6.0 在 ocrc 实例里的装配说明。**没有二进制工件、没有扩展、没有配置同步** —— 0.5.0 起是纯内容+门禁插件：4 个人格 + 1 个 skill（review，64 份 rubric）+ plan-gate 门禁（纯 JS），全部随引擎插件包注入并在运行时注册；extension/configSync 节随 engine/ 退役一并删除。",
   "host": {
     "node": ">=22",
     "os": [
@@ -15,7 +15,7 @@
     ]
   },
   "enginePlugin": {
-    "spec": "@bd7pil/reeve@0.5.2",
+    "spec": "@bd7pil/reeve@0.6.0",
     "kind": "package",
     "entry": "~/.ocrc/components/reeve/package",
     "requiresPeer": []

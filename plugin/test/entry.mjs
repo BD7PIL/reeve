@@ -81,7 +81,7 @@ ok(`默认导出 {id, setup} 形状（id=${plugin.id}）`)
 
     assert.deepEqual(captured.toolHooks.map(([n]) => n).sort(), ['execute.after', 'execute.before'], 'enabled：before/after 成对')
     assert.equal(summary.planGate, true, 'enabled：planGate:true')
-    // smoke-setup 的清单断言：foreman + 三个 hidden 人格 + review skill + 三处挂点
+    // smoke-setup 的清单断言：foreman + critic/advisor（subagent 向）+ reviewer（0.6.0 起 mode:all）+ review skill + 三处挂点
     for (const a of ['foreman', 'critic', 'advisor', 'reviewer']) {
       assert.ok(summary.agents.includes(a), `${a} 必须注册`)
     }
@@ -112,6 +112,11 @@ ok(`默认导出 {id, setup} 形状（id=${plugin.id}）`)
   const bundled = await loadAgents()
   const agentIds = bundled.map((a) => a.id).sort()
   assert.deepEqual([...SUBAGENT_ROSTER].map((r) => r.name).sort(), agentIds.filter((id) => id !== 'foreman'), '名册名字 = critic/advisor/reviewer，与 agents/ 一一对应')
+
+  // mode 语义钉死（0.6.0 防回退）：reviewer=all（前台可选/审查槽，编排派遣不受影响），
+  // critic/advisor=subagent（仅编排向），foreman=primary。loadAgents 出的是运行时注册面。
+  const modes = Object.fromEntries(bundled.map((a) => [a.id, a.mode]))
+  assert.deepEqual(modes, { advisor: 'subagent', critic: 'subagent', foreman: 'primary', reviewer: 'all' }, 'loadAgents mode：critic/advisor=subagent，foreman=primary，reviewer=all')
 
   // buildSubagentRoster / withRoster 纯函数面
   const text = buildSubagentRoster([{ name: 'x', duty: 'y' }])
