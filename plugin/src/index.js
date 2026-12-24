@@ -71,8 +71,15 @@ export default {
     }
 
     // ---- 名册补进 `subagent` 工具描述（人看不见，模型看得见） ----
+    //
+    // 三域同挂（0.5.2）：opencode 2.6.x 的请求钩子按域分表（key=(domain,name)），
+    // 主请求触发 `session.context` 域，压缩请求触发 `session.compaction` 域——
+    // 只挂 context 时，压缩请求的 tools 段没有名册后缀，与 primary 已缓存的
+    // 前缀在 tools 段断裂（工具定义属于前缀；实测压缩摘要调用 cacheRead=0%）。
+    // 对齐上游内置件的三域同挂实践（context + compaction + generate）；
+    // withRoster 幂等，重复触发安全。
     let rosterLogged = false
-    await ctx.session.hook('context', (event) => {
+    const injectRoster = async (event) => {
       try {
         const tool = event?.tools?.[SUBAGENT_TOOL]
         if (!tool) return
@@ -85,7 +92,10 @@ export default {
       } catch {
         /* 描述补不上不影响任何一次真实调用 */
       }
-    })
+    }
+    await ctx.session.hook('context', injectRoster)
+    await ctx.session.hook('compaction', injectRoster)
+    await ctx.session.hook('generate', injectRoster)
 
     // ---- ② plan-gate（项目级 opt-in；缺省 dormant） ----
     const planGate = createPlanGate({

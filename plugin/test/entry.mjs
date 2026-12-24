@@ -5,6 +5,8 @@
 //      全部从插件包注入（register.js）；subagent 名册补进工具描述（roster.js）。
 //   ② plan-gate 挂载：options.planGate.enabled === true 才挂 execute.before/after
 //      （缺省 dormant：一个字节不记、一个调用不拦）。
+// 0.5.2 补第三件：名册钩子三域同挂（context + compaction + generate）——压缩请求
+// 走 compaction 域，只挂 context 会在 tools 段与已缓存前缀断裂（cacheRead=0% 实测）。
 // ctx 是捕获式 fake —— 注册了什么、hook 挂在哪，实测不符就红。§1.14 的 deny-必抛
 // 语义钉在 plan-gate.mjs（T2.2 4a）与 content-plugin-gate.test.mjs（§a）。
 //   node plugin/test/entry.mjs
@@ -57,13 +59,17 @@ ok(`默认导出 {id, setup} 形状（id=${plugin.id}）`)
   assert.equal(summary.planGate, false, '缺省 dormant：planGate:false')
 
   assert.deepEqual(captured.toolHooks, [], 'dormant：不挂任何 tool hook')
-  assert.deepEqual(captured.sessionHooks.map(([n]) => n), ['context'], 'context 钩子挂上（补名册）')
+  assert.deepEqual(
+    captured.sessionHooks.map(([n]) => n),
+    ['context', 'compaction', 'generate'],
+    '三域同挂：主请求 context 域 + 压缩请求 compaction 域 + generate 域（0.5.2 缓存对称）',
+  )
 
   // 铁律：绝不写 agents.*.model（与宿主面板抢配置）——注册出去的 agent 信息里不许有 model 键
   const bundled = await loadAgents()
   assert.equal(bundled.length, 4)
   for (const info of bundled) assert.ok(!('model' in info), `${info.id} 不得带 model 键（模型选择属宿主配置层）`)
-  ok('dormant 装配面：4 agent + review skill 注册 / 零 tool hook / context 挂上 / 无 model 键（铁律）')
+  ok('dormant 装配面：4 agent + review skill 注册 / 零 tool hook / 三域钩子挂上 / 无 model 键（铁律）')
 }
 
 // ---- 3. enabled 装配面：execute.before/after 成对挂上（吸收 smoke-setup 的装配断言）----
@@ -123,6 +129,48 @@ ok(`默认导出 {id, setup} 形状（id=${plugin.id}）`)
   Object.defineProperty(evil, 'tools', { get() { throw new Error('tools 访问炸了') } })
   await contextHook(evil)
   ok('context 钩子：注入/幂等/重建后再注入 + 名册名字不漂移 + 缺工具/异形描述/访问异常不炸')
+}
+
+// ---- 4b. 0.5.2 三域对称：compaction / generate 域同样注入名册（幂等）----
+//
+// 缺陷考古：opencode 2.6.x 请求钩子按域分表，主请求走 context 域、压缩请求走
+// compaction 域。只挂 context 时压缩请求的 tools 段没有名册后缀，与 primary
+// 已缓存前缀在 tools 段断裂（实测压缩摘要调用 cacheRead=0%）。本节钉住：
+// 三域都注册了钩子，且 compaction 域回调对 event.tools[subagent].description
+// 应用名册、重复触发不重复追加。
+{
+  const { ctx, captured } = makeCtx()
+  await plugin.setup(ctx)
+
+  const domains = captured.sessionHooks.map(([n]) => n)
+  assert.deepEqual(domains.sort(), ['compaction', 'context', 'generate'], 'context/compaction/generate 三域各注册一次')
+  const byDomain = Object.fromEntries(captured.sessionHooks)
+  for (const d of domains) assert.equal(typeof byDomain[d], 'function', `${d} 域回调是函数`)
+
+  // compaction 域回调：注入名册 + 幂等
+  const tool = { description: '引擎自己的描述' }
+  const event = { tools: { subagent: tool } }
+  await byDomain.compaction(event)
+  assert.ok(tool.description.includes(ROSTER_MARKER), 'compaction 域：名册标记进 subagent 描述')
+  const afterCompaction = tool.description
+  await byDomain.compaction(event)
+  assert.equal(tool.description, afterCompaction, 'compaction 域：幂等，第二次不改动')
+
+  // generate 域回调：同一描述上不重复追加（跨域共享 withRoster 的幂等性）
+  await byDomain.generate(event)
+  assert.equal(tool.description, afterCompaction, 'generate 域：已带标记的描述不重复追加')
+  await byDomain.context(event)
+  assert.equal(tool.description, afterCompaction, 'context 域：已带标记的描述不重复追加')
+
+  // 各域回调对"引擎重建过的裸描述"都能再注入（与 context 域同行为）
+  const freshTool = { description: '重建后的描述' }
+  const freshEvent = { tools: { subagent: freshTool } }
+  for (const d of domains) {
+    freshTool.description = '重建后的描述' // 模拟宿主重建工具描述
+    await byDomain[d](freshEvent)
+    assert.ok(freshTool.description.includes(ROSTER_MARKER), `${d} 域：重建后再注入`)
+  }
+  ok('三域对称：context/compaction/generate 各挂一次；compaction 域注入名册且幂等；跨域不重复追加；重建后各域可再注入')
 }
 
 // ---- 5. 注册单元：toAgentInfo / parseFrontmatter / loadAgents / loadSkills（含配置优先）----

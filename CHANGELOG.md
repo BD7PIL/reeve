@@ -3,6 +3,26 @@
 Newest first. Versions follow the plugin package (`plugin/package.json`); the
 archived panel extension keeps its own historical tags (`reeve-<version>`).
 
+## 0.5.2 — 2026-12-24
+
+**Compaction-domain roster symmetry.**
+
+- **Roster injection now hooks all three request domains.** opencode 2.6.x
+  files request hooks per domain (`key = (domain, name)`): a primary request
+  fires the `session.context` domain while a compaction request fires
+  `session.compaction` (`model-request.ts` wires "context" | "compaction" |
+  "generate"). Registering only `context` left compaction requests' tools
+  segment without the roster suffix, breaking the already-cached primary
+  prefix at the tools segment (tool definitions are part of the prefix;
+  measured: compaction summary calls reported cacheRead = 0%). The callback
+  is now a named `injectRoster` registered on `context`, `compaction`, and
+  `generate` alike — mirroring upstream built-ins — and `withRoster` stays
+  idempotent, so repeat firings across domains are safe.
+- **Hook-domain alignment note.** Plugins that append to request surfaces
+  should register the same callback on all three domains the way reeve now
+  does: a single-domain hook covers only primary requests and quietly
+  re-pays the full input price on every compaction call.
+
 ## 0.5.1 — 2026-12-24
 
 **ZCode plugin packaging.**

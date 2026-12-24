@@ -570,7 +570,7 @@ const makeHandle = (storeDir, planPath, ledger = null) =>
 
     // 装配面：恰一对 execute.before/after 钩子 + session.context；setup 返回注册面
     assert.deepEqual(captured.toolHooks.map(([n]) => n).sort(), ['execute.after', 'execute.before'], 'execute.before/after 各恰一个')
-    assert.deepEqual(captured.sessionHooks.map(([n]) => n), ['context'], 'session.context 挂上（名册）')
+    assert.deepEqual(captured.sessionHooks.map(([n]) => n), ['context', 'compaction', 'generate'], '名册钩子三域同挂（0.5.2）')
     assert.equal(summary.planGate, true, 'setup 返回 planGate:true')
     assert.deepEqual(summary.skills, ['review'], 'setup 返回注册的 skill')
     assert.ok(summary.agents.includes('foreman') && summary.agents.includes('critic'), 'setup 返回注册的 agent')
@@ -623,7 +623,7 @@ const makeHandle = (storeDir, planPath, ledger = null) =>
   const dormant = makeCtx({ options: {} })
   const dormantSummary = await plugin.setup(dormant.ctx)
   assert.deepEqual(dormant.captured.toolHooks, [], 'dormant：不挂任何 tool hook')
-  assert.deepEqual(dormant.captured.sessionHooks.map(([n]) => n), ['context'], 'dormant：名册钩子照挂')
+  assert.deepEqual(dormant.captured.sessionHooks.map(([n]) => n), ['context', 'compaction', 'generate'], 'dormant：名册钩子照挂（三域）')
   assert.equal(dormantSummary.planGate, false, 'dormant：返回 planGate:false')
   ok('dormant：options.planGate 缺席 → 零钩子、planGate:false')
 
