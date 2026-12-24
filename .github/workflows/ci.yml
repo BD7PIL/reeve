@@ -1,0 +1,70 @@
+# CI —— 内容+门禁插件（0.5.0）。全部离线可跑（不碰网络、不碰任何 provider）。
+#
+#   ① lint：biome（只查不格式化；范围见 biome.json —— plugin/src、plugin/test、scripts）
+#   ② 插件测试：4 人格注册 + review skill + plan-gate 语义（guard/entry/plan-gate/content-plugin-gate）
+#   ③ review rubric 映射门禁：review-map.json 与 plugin/skills/review/ 的 rubric 一致
+#   ④ ZCode 包装门禁：marketplace.json ↔ zcode/ 清单、agents/skill、SHA256SUMS、与 plugin/skills/review 同步
+#   ⑤ 公开树门禁：内网地址 / 个人路径 / 凭据形状
+#
+# 0.5.0 起不再有：引擎与 GATE 的专项腿、extension 构建/面板审计（extensions/reeve 已归档到
+# archive/reeve）、覆盖率硬门槛、引擎配置样板。发布走 publish.yml（tag 触发），npm 包内容
+# 断言（scripts/check-plugin-pack.mjs）随发布链在发布前跑。
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: lint（biome，只查不格式化）
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm run lint
+
+  plugin:
+    name: plugin 测试（node ${{ matrix.node }}）
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # 22 = plugin engines 的地线下限，24 = 主线。插件零运行时依赖：测试只用 node。
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm --prefix plugin test
+
+  gates:
+    name: 门禁（review rubric 映射 / ZCode 包装 / 公开树）
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      # docs/ 与 .zcode/ 不随公开树发布，导出时会被剪掉；其余文件必须干净。
+      - run: node scripts/check-review-map.mjs --check
+      - run: node scripts/check-zcode-pack.mjs
+      - run: node scripts/check-public-tree.mjs --root . --exclude docs --exclude .zcode

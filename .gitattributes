@@ -1,0 +1,16 @@
+* text=auto
+
+# Review rubrics are byte-for-byte copies of the upstream tag; their sha256 is
+# asserted by scripts/check-plugin-pack.mjs. Never let Git rewrite their endings.
+plugin/skills/review/*.md text eol=lf
+plugin/skills/review/*.sha256 text eol=lf
+plugin/skills/review/review-map.json text eol=lf
+
+# ZCode packaging copies of the same rubrics: same byte-for-byte discipline.
+zcode/skills/ocr-review/references/*.md text eol=lf
+zcode/skills/ocr-review/references/SHA256SUMS text eol=lf
+zcode/agents/*.md text eol=lf
+zcode/.zcode-plugin/plugin.json text eol=lf
+marketplace.json text eol=lf
+
+plugin/skills/declarative-workflows/** text eol=lf

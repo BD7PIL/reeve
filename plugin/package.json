@@ -1,0 +1,48 @@
+{
+  "name": "@bd7pil/reeve",
+  "version": "0.6.0",
+  "description": "REEVE orchestration layer for OpenCode v2: agent/skill registration, task ledger, GATE proxy (routing, fallback, ledger) and request stats",
+  "license": "MIT",
+  "author": "bd7pil",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node test/guard.mjs && node test/entry.mjs && node test/plan-gate.mjs && node test/content-plugin-gate.test.mjs",
+    "prepublishOnly": "npm test"
+  },
+  "files": [
+    "index.js",
+    "src",
+    "agents",
+    "skills",
+    "default-fallback.json",
+    "provision.json",
+    "LICENSE",
+    "THIRD-PARTY.md",
+    "licenses",
+    "README.md"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/BD7PIL/reeve.git",
+    "directory": "plugin"
+  },
+  "homepage": "https://github.com/BD7PIL/reeve#readme",
+  "bugs": {
+    "url": "https://github.com/BD7PIL/reeve/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "orchestration"
+  ]
+}

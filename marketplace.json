@@ -1,0 +1,20 @@
+{
+  "name": "reeve",
+  "description": "REEVE marketplace for ZCode — personas and review rules as one installable plugin.",
+  "plugins": [
+    {
+      "name": "reeve",
+      "source": "./zcode",
+      "version": "0.6.0",
+      "description": "REEVE for ZCode: critic / advisor / ocr-reviewer personas and the 64-rubric ocr-review skill.",
+      "displayName": "REEVE",
+      "displayName_i18n": {
+        "zh-CN": "REEVE"
+      },
+      "description_i18n": {
+        "zh-CN": "ZCode 版 REEVE：critic / advisor / ocr-reviewer 三个人格与 64 份 ocr-review 规则技能；只管注册与纪律，不管模型路由，不含门禁。"
+      },
+      "category": "developer-tools"
+    }
+  ]
+}
