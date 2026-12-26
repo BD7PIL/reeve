@@ -240,14 +240,16 @@ commit of each release (no development history), and the public-tree gate
 Older refs violated that model, so they were removed:
 
 - Development branches (`content-plugin`, `master`, `reeve`, stale
-  dependabot branches) were deleted. Development now stays in a private
+  dependabot branches) were deleted. Development stays out of this
   repository; only `main` is published here.
 - All historical tags pointed at internal development commits that were
   never meant to be public, so they were deleted. `v0.6.0` was re-pointed
   at the published 0.6.0 export commit so the tag matches the tree that
-  the npm 0.6.0 package was built from. GitHub Releases pages for earlier
-  versions remain in place as records; their tags were removed because
-  those tags exposed the internal history.
+  the npm 0.6.0 package was built from. Release records for earlier
+  versions are retained in the repository's release archive, but as
+  maintainer-only drafts (GitHub turns a release into a draft when its
+  tag is deleted), so they are no longer publicly listed. The npm
+  registry keeps every published version publicly downloadable.
 - `refs/pull/*` entries are GitHub-internal, read-only remnants of
   historical pull requests. They cannot be deleted by repository
   maintainers and are not part of this project's published refs.
