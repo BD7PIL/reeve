@@ -231,6 +231,29 @@ with SLSA provenance. See [CHANGELOG.md](CHANGELOG.md) for release notes.
 The former orchestration extension lives archived under `archive/reeve`
 (untouched; kept for history only).
 
+## A note on repository history
+
+On 2026-12-27 the repository history was cleaned up. This repository has
+always published as a history-less export: `main` carries a single snapshot
+commit of each release (no development history), and the public-tree gate
+(`scripts/check-public-tree.mjs`) keeps internal working files out of it.
+Older refs violated that model, so they were removed:
+
+- Development branches (`content-plugin`, `master`, `reeve`, stale
+  dependabot branches) were deleted. Development now stays in a private
+  repository; only `main` is published here.
+- All historical tags pointed at internal development commits that were
+  never meant to be public, so they were deleted. `v0.6.0` was re-pointed
+  at the published 0.6.0 export commit so the tag matches the tree that
+  the npm 0.6.0 package was built from. GitHub Releases pages for earlier
+  versions remain in place as records; their tags were removed because
+  those tags exposed the internal history.
+- `refs/pull/*` entries are GitHub-internal, read-only remnants of
+  historical pull requests. They cannot be deleted by repository
+  maintainers and are not part of this project's published refs.
+- The npm package `@bd7pil/reeve` is unaffected: registry versions,
+  tarballs, and dist-tags are exactly as published.
+
 ## License
 
 REEVE is MIT. See [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md) for the two
