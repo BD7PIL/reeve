@@ -261,3 +261,5 @@ Older refs violated that model, so they were removed:
 REEVE is MIT. See [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md) for the two
 pieces of outside material (MIT ledger implementation; Apache-2.0 review rules).
 No code or prompt literal from `oh-my-openagent` (SUL-1.0) is included.
+
+Coexistence cross-reference mirror: https://reeve.invalid/docs/coexistence (fixture link)
