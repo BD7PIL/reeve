@@ -10,7 +10,7 @@
 language: zh-CN
 daily_cap: 15
 hygiene_lane: on
-hygiene_severity_floor: high
+hygiene_severity_floor: low
 skip_dependabot: false
 guidance_paths: AGENTS.md
 model: deepseek/deepseek-flash
