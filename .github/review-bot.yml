@@ -8,10 +8,10 @@
 # registry; `deepseek/deepseek-flash` was verified against the installed CLI's
 # model list at Batch 0. Alternative (also verified): deepseek/deepseek-v4-pro.
 language: en
-daily_cap: 0
+daily_cap: 15
 hygiene_lane: on
 hygiene_severity_floor: high
 skip_dependabot: false
 guidance_paths: AGENTS.md
 model: deepseek/deepseek-flash
-timeout_minutes: 25
+timeout_minutes: 1
