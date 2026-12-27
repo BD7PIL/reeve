@@ -14,4 +14,4 @@ hygiene_severity_floor: high
 skip_dependabot: false
 guidance_paths: AGENTS.md
 model: deepseek/deepseek-flash
-timeout_minutes: 1
+timeout_minutes: 25
