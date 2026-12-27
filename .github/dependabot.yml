@@ -14,3 +14,5 @@ updates:
     directory: /
     schedule:
       interval: weekly
+
+# Ecosystems above run on the weekly schedule; limits keep the PR queue small.
