@@ -14,3 +14,5 @@ updates:
     directory: /
     schedule:
       interval: weekly
+
+# Weekly cadence; entries above are deliberately unpinned to defaults.
