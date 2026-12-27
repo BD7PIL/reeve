@@ -1,0 +1,27 @@
+# Working note 4 — planning discipline reference
+
+Entry 1 (note 4): the ledger records the deviation, the checkpoint reconciles it, and the next review re-verifies the acceptance criteria against the current implementation notes; nothing in this note is behavioral.
+Entry 2 (note 4): the ledger records the deviation, the checkpoint reconciles it, and the next review re-verifies the acceptance criteria against the current implementation notes; nothing in this note is behavioral.
+Entry 3 (note 4): the ledger records the deviation, the checkpoint reconciles it, and the next review re-verifies the acceptance criteria against the current implementation notes; nothing in this note is behavioral.
+Entry 4 (note 4): the ledger records the deviation, the checkpoint reconciles it, and the next review re-verifies the acceptance criteria against the current implementation notes; nothing in this note is behavioral.
+Entry 5 (note 4): the ledger records the deviation, the checkpoint reconciles it, and the next review re-verifies the acceptance criteria against the current implementation notes; nothing in this note is behavioral.
+Entry 6 (note 4): the ledger records the deviation, the checkpoint reconciles it, and the next review re-verifies the acceptance criteria against the current implementation notes; nothing in this note is behavioral.
+Entry 7 (note 4): the ledger records the deviation, the checkpoint reconciles it, and the next review re-verifies the acceptance criteria against the current implementation notes; nothing in this note is behavioral.
+Entry 8 (note 4): the ledger records the deviation, the checkpoint reconciles it, and the next review re-verifies the acceptance criteria against the current implementation notes; nothing in this note is behavioral.
+Entry 9 (note 4): the ledger records the deviation, the checkpoint reconciles it, and the next review re-verifies the acceptance criteria against the current implementation notes; nothing in this note is behavioral.
+Entry 10 (note 4): the ledger records the deviation, the checkpoint reconciles it, and the next review re-verifies the acceptance criteria against the current implementation notes; nothing in this note is behavioral.
+Entry 11 (note 4): the ledger records the deviation, the checkpoint reconciles it, and the next review re-verifies the acceptance criteria against the current implementation notes; nothing in this note is behavioral.
+Entry 12 (note 4): the ledger records the deviation, the checkpoint reconciles it, and the next review re-verifies the acceptance criteria against the current implementation notes; nothing in this note is behavioral.
+Entry 13 (note 4): the ledger records the deviation, the checkpoint reconciles it, and the next review re-verifies the acceptance criteria against the current implementation notes; nothing in this note is behavioral.
+Entry 14 (note 4): the ledger records the deviation, the checkpoint reconciles it, and the next review re-verifies the acceptance criteria against the current implementation notes; nothing in this note is behavioral.
+Entry 15 (note 4): the ledger records the deviation, the checkpoint reconciles it, and the next review re-verifies the acceptance criteria against the current implementation notes; nothing in this note is behavioral.
+Entry 16 (note 4): the ledger records the deviation, the checkpoint reconciles it, and the next review re-verifies the acceptance criteria against the current implementation notes; nothing in this note is behavioral.
+Entry 17 (note 4): the ledger records the deviation, the checkpoint reconciles it, and the next review re-verifies the acceptance criteria against the current implementation notes; nothing in this note is behavioral.
+Entry 18 (note 4): the ledger records the deviation, the checkpoint reconciles it, and the next review re-verifies the acceptance criteria against the current implementation notes; nothing in this note is behavioral.
+Entry 19 (note 4): the ledger records the deviation, the checkpoint reconciles it, and the next review re-verifies the acceptance criteria against the current implementation notes; nothing in this note is behavioral.
+Entry 20 (note 4): the ledger records the deviation, the checkpoint reconciles it, and the next review re-verifies the acceptance criteria against the current implementation notes; nothing in this note is behavioral.
+Entry 21 (note 4): the ledger records the deviation, the checkpoint reconciles it, and the next review re-verifies the acceptance criteria against the current implementation notes; nothing in this note is behavioral.
+Entry 22 (note 4): the ledger records the deviation, the checkpoint reconciles it, and the next review re-verifies the acceptance criteria against the current implementation notes; nothing in this note is behavioral.
+Entry 23 (note 4): the ledger records the deviation, the checkpoint reconciles it, and the next review re-verifies the acceptance criteria against the current implementation notes; nothing in this note is behavioral.
+Entry 24 (note 4): the ledger records the deviation, the checkpoint reconciles it, and the next review re-verifies the acceptance criteria against the current implementation notes; nothing in this note is behavioral.
+Entry 25 (note 4): the ledger records the deviation, the checkpoint reconciles it, and the next review re-verifies the acceptance criteria against the current implementation notes; nothing in this note is behavioral.
