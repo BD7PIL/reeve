@@ -7,10 +7,10 @@
 # Model note: `deepseek/deepseek-chat` does not exist in the pinned CLI's
 # registry; `deepseek/deepseek-flash` was verified against the installed CLI's
 # model list at Batch 0. Alternative (also verified): deepseek/deepseek-v4-pro.
-language: zh-CN
-daily_cap: 15
+language: en
+daily_cap: 0
 hygiene_lane: on
-hygiene_severity_floor: low
+hygiene_severity_floor: high
 skip_dependabot: false
 guidance_paths: AGENTS.md
 model: deepseek/deepseek-flash
