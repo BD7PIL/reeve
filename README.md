@@ -145,7 +145,7 @@ collecting → no record, noisy log. The deny is delivered by **throwing** in
 rejection, and an error merely *returned* is dropped silently
 (`plugin/src/index.js` adapter note §1.14).
 
-## 与 deep-memory 0.17 共存
+## Coexisting with deep-memory 0.17
 
 [deep-memory](https://github.com/BD7PIL/opencode-deep-memory) 0.17 registers
 hooks on the same faces this plugin uses. Hooks execute **in registration
@@ -163,8 +163,8 @@ reeve:
 | `tool.execute.after` (v2) / `tool.execute.after` (v1) | reeve, first (raw tool result) | deep-memory, last — its capped bytes are what gets persisted and sent |
 | `context` (v2) / `messages.transform` (v1) | reeve, first | deep-memory, last — its idempotent transforms produce the request bytes |
 
-Byte-passing semantics (mirror of deep-memory's README「与 reeve 共存」,
-H9-Q17 两侧声明, 2026-12-22):
+Byte-passing semantics (stated on both sides in identical terms, 2026-12-22,
+deep-memory README H9-Q17):
 
 - **`tool.execute.after`**: all mutations — reeve's rewrites and deep-memory's
   caps — happen before the result is normalized/persisted and before the next
@@ -202,8 +202,8 @@ H9-Q17 两侧声明, 2026-12-22):
   strings.
 
 Authoritative wording lives on both sides in identical terms: deep-memory
-`README.md`「与 reeve 共存」and this section. Where they drift, fix both in the
-same change.
+`README.md`'s reeve-coexistence section and this section. Where they drift,
+fix both in the same change.
 
 ## Files and state
 
